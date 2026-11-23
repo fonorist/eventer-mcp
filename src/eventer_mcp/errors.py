@@ -1,0 +1,29 @@
+"""Domain errors raised by the service layer.
+
+Services raise these; the MCP tool layer turns them into ToolError messages the model
+reads. So every message must be safe to show (no other user's private data) and
+should say how to fix the problem, e.g. "Only the host can run the draw".
+"""
+
+
+class DomainError(Exception):
+    """Base class for every expected, user-facing error."""
+
+
+class NotFound(DomainError):
+    """The thing doesn't exist - OR the caller isn't allowed to know it exists.
+
+    Non-members get NotFound (not Forbidden) for an event, so IDs can't be probed.
+    """
+
+
+class Forbidden(DomainError):
+    """The caller can see the thing but may not do this (e.g. a guest editing the event)."""
+
+
+class Conflict(DomainError):
+    """The action clashes with the current state (e.g. Secret Santa already drawn)."""
+
+
+class InvalidInput(DomainError):
+    """The input itself is wrong (e.g. a negative amount, a bad date)."""

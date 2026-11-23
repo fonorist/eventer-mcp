@@ -135,16 +135,16 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M0 — Setup & skeleton (2 sessions, → Nov 25)
 
-- [ ] **0.1 Install tools.** Git, uv, Node LTS, Claude Desktop, Claude Code. Create GitHub repo `eventer-mcp` (public, MIT). ✅ `uv --version`, `node -v`, `git --version` work.
+- [x] **0.1 Install tools.** Git, uv, Node LTS, Claude Desktop, Claude Code. Create GitHub repo `eventer-mcp` (public, MIT). ✅ `uv --version`, `node -v`, `git --version` work.
 - [x] **0.2 Scaffold.** `uv init --package eventer-mcp` (src layout); add deps above; ruff/pyright/pytest config in `pyproject.toml`; `.gitignore` (incl. `.env`, `*.db`); `.env.example`; LICENSE; copy `CLAUDE.md` + `docs/PLAN.md` + `docs/EVENT_MCP_BRIEF.md`. ✅ `uv run pytest` runs one dummy test.
-- [ ] **0.3 Hello server.** `app.py` with `MCPServer("eventer")` + a `ping` tool; `cli.py` with `run --transport stdio`. ✅ `ping` works in MCP Inspector.
+- [x] **0.3 Hello server.** `app.py` with `MCPServer("eventer")` + a `ping` tool; `cli.py` with `run --transport stdio`. ✅ `ping` works in MCP Inspector.
 - [x] **0.4 First e2e test.** `tests/e2e/test_ping.py` using the in-memory `Client` (see Testing docs). ✅ passes.
-- [ ] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fail under 80% on `services/` + `algorithms/`). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
-- [ ] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
+- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fail under 80% on `services/` + `algorithms/`). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
+- [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
 ### M1 — Events, identity, invites (3 sessions, → Nov 28)
 
-- [ ] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
+- [x] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
 - [ ] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
 - [ ] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [ ] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.

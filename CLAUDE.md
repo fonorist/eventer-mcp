@@ -24,6 +24,13 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Secret Santa pairs are never returned except giver → own receiver. Not even to the host. Not in errors.
 - Errors: raise `DomainError` subclasses in services; tools turn them into actionable `ToolError` messages.
 - Every new service function gets tests (happy path + permission check). Algorithms get hypothesis property tests.
+- Test layout - every test has three blocks, each marked with a comment:
+  `# Arrange` (set up), `# Act` (do ONE thing), `# Assert` (check). Leave out a block that would
+  be empty (e.g. no Arrange when inputs come from parametrize). For expected errors use
+  `# Act + Assert` with `pytest.raises`.
+- Several independent checks in one test: prefer comparing a whole object (`assert settings ==
+  Settings(...)`, one assert, full diff). Otherwise use soft asserts so all failures are reported:
+  `from pytest_check import check` then `with check: assert ...` (like JUnit's assertAll).
 - Never commit secrets, tokens or `*.db`. Use `.env` (see `.env.example`).
 - Don't publish, deploy or create accounts without George's explicit OK.
 - Work one task from `docs/PLAN.md` at a time; tick it when its ✅ check passes.

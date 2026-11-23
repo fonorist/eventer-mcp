@@ -27,8 +27,10 @@ async def client() -> AsyncIterator[Client]:
 
 @pytest.mark.anyio
 async def test_ping_tool_is_listed_and_read_only(client: Client) -> None:
-    # What Claude sees first: the list of tools and their annotations.
+    # Act - what Claude sees first: the list of tools and their annotations
     tools = (await client.list_tools()).tools
+
+    # Assert
     ping = next(t for t in tools if t.name == "ping")
     assert ping.annotations is not None
     assert ping.annotations.read_only_hint is True
@@ -36,9 +38,13 @@ async def test_ping_tool_is_listed_and_read_only(client: Client) -> None:
 
 @pytest.mark.anyio
 async def test_ping_returns_pong(client: Client) -> None:
+    # Arrange
+    expected = {"result": f"pong (eventer-mcp {__version__})"}
+
+    # Act
     result = await client.call_tool("ping", {})
-    # is_error=True would mean the tool failed (the model would see an error message).
+
+    # Assert - is_error=True would mean the tool failed. Return values also come back as
+    # structured data: a plain `str` is wrapped as {"result": ...}.
     assert not result.is_error
-    # Return values come back as structured data too. A plain `str` is wrapped as
-    # {"result": ...}. Later tools return Pydantic models with named fields.
-    assert result.structured_content == {"result": f"pong (eventer-mcp {__version__})"}
+    assert result.structured_content == expected
