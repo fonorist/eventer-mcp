@@ -31,16 +31,12 @@ def test_host_creates_invite_with_limits(
     # Act
     invite = invites.create_invite(session, george, event_id, max_uses=10, expires_in_days=7)
 
-    # Assert
+    # Assert - "about 7 days": a range, because the clock may not have moved at all since
+    # the invite was created (common on Windows) or may have moved a little
     assert invite.expires_at is not None
     expires_in = invite.expires_at - utcnow()
-    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses, expires_in.days) == (
-        8,
-        event_id,
-        10,
-        0,
-        6,  # 6 days + ~23:59:59 left
-    )
+    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses) == (8, event_id, 10, 0)
+    assert timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
 
 
 def test_invites_expire_after_30_days_by_default(
@@ -53,9 +49,10 @@ def test_invites_expire_after_30_days_by_default(
     # Act
     invite = invites.create_invite(session, george, event_id)
 
-    # Assert
+    # Assert - a range, not .days: the clock may not have moved since creation (Windows)
     assert invite.expires_at is not None
-    assert (invite.expires_at - utcnow()).days == 29  # 29 days + ~23:59:59 left
+    expires_in = invite.expires_at - utcnow()
+    assert timedelta(days=30) - timedelta(minutes=1) < expires_in <= timedelta(days=30)
 
 
 def test_guest_cannot_create_invite(
