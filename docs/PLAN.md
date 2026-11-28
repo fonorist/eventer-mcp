@@ -146,7 +146,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 - [x] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
 - [x] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
-- [ ] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
+- [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [ ] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [ ] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
 - [ ] **1.6 Tools.** `schemas.py` outputs; `tools/events.py` with annotations + model-friendly docstrings; DomainError → ToolError. e2e test: host creates + invites, Dana joins. ✅ scenarios 1–2 in Claude Desktop with two entries (host + Dana).
@@ -184,6 +184,8 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
 - [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green.
 - [ ] **6.4 Docker + deploy.** Dockerfile (uv, non-root, uvicorn), secrets set on host. **[OK]** before deploying. ✅ two users edit the same event through the hosted URL.
+
+- [ ] **6.5 (stretch) Row-level security for Santa pairs.** Postgres RLS on `santapair`: the server sets the caller per request (`SET LOCAL app.user_id = …`) and a policy lets a user read only rows where `giver_id` = that user. A bug in our code then still can't leak someone else's pair (privacy in two layers). ✅ test: a raw `SELECT * FROM santapair` as user A returns only A's row. *Only if M6 is on time; first thing to cut.*
 
 ### M7 — Ship (2 sessions, → Dec 15)
 

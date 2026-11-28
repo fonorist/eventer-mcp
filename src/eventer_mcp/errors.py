@@ -10,6 +10,10 @@ class DomainError(Exception):
     """Base class for every expected, user-facing error."""
 
 
+class Unauthenticated(DomainError):
+    """We can't tell who is calling (missing or unknown token)."""
+
+
 class NotFound(DomainError):
     """The thing doesn't exist - OR the caller isn't allowed to know it exists.
 

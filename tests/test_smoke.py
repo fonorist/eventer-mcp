@@ -1,9 +1,14 @@
 """Fast checks for the package and the command line (no server is actually started)."""
 
+from pathlib import Path
+
 import pytest
+from sqlmodel import Session
 
 import eventer_mcp
 from eventer_mcp import cli
+from eventer_mcp.db import make_engine
+from eventer_mcp.services.users import find_user_by_token
 
 
 def test_package_has_version() -> None:
@@ -63,3 +68,37 @@ def test_cli_runs_stdio_server(monkeypatch: pytest.MonkeyPatch, argv: list[str])
 
     # Assert
     assert (exit_code, calls) == (0, ["stdio"])
+
+
+def test_cli_user_create_prints_a_working_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange - a throwaway database file, so the real ~/.eventer-mcp is never touched
+    db_url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+    # Act
+    exit_code = cli.main(["user", "create", "--name", "Dana"])
+
+    # Assert - the printed token really belongs to the new user
+    output = capsys.readouterr().out
+    token = next(word for word in output.split() if word.startswith("etk_"))
+    with Session(make_engine(db_url)) as session:
+        user = find_user_by_token(session, token)
+    assert exit_code == 0
+    assert user is not None and user.display_name == "Dana"
+
+
+def test_cli_user_create_rejects_a_bad_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+
+    # Act
+    exit_code = cli.main(["user", "create", "--name", "   "])
+
+    # Assert - error on stderr, nothing on stdout
+    captured = capsys.readouterr()
+    assert (exit_code, captured.out) == (1, "")
+    assert "can't be empty" in captured.err
