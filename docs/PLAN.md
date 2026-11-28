@@ -149,7 +149,19 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [x] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
-- [ ] **1.6 Tools.** `schemas.py` outputs; `tools/events.py` with annotations + model-friendly docstrings; DomainError → ToolError; raw `IntegrityError` (e.g. two simultaneous joins) → Conflict; results converted to schemas inside the transaction. e2e test: host creates + invites, Dana joins. ✅ scenarios 1–2 in Claude Desktop with two entries (host + Dana).
+- [ ] **1.6 Tools** (≈1.5–2 h; can split into A + B).
+  - [ ] **1.6a Tools + tests** (≈1 h).
+    - `schemas.py`: Pydantic output models for the 9 tools (built *inside* the transaction).
+    - `tools/events.py`: `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event`, `list_guests`, `update_my_membership`, `remove_guest`.
+    - Each tool: docstring written for the model (what it does + when to use it), annotations (read-only for list/get, destructive for `remove_guest`), structured output + one-line summary ("Created *New Year party* on 2026-12-31 (evt_k3x9pa). You're the host.").
+    - One `session_scope` per call; identity via `identity.current_user_id(transport=…)`.
+    - Errors: `DomainError` → `ToolError` with the same message; raw `IntegrityError` (e.g. two simultaneous joins) → Conflict "please try again".
+    - e2e tests (in-memory `Client`, `identity.override` for two users): scenario 1–2 flow, permission errors reach the model as `is_error`, annotations present.
+    - ✅ all checks green; reviewed and committed.
+  - [ ] **1.6b Claude Desktop + merge** (≈45 min).
+    - Delete local DB; `user create` George + Dana; two config entries `eventer-host` / `eventer-dana` with their `EVENTER_TOKEN`s.
+    - Run scenarios 1–2 for real; fix tool descriptions/messages Claude misreads.
+    - ✅ scenarios 1–2 work; PR `m1-events` → `main` green on Ubuntu + Windows; merged = **M1 done**.
 
 ### M2 — Items & shopping list (2 sessions, → Dec 1)
 
