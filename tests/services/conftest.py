@@ -6,6 +6,7 @@ import pytest
 from sqlmodel import Session
 
 from eventer_mcp.models import Membership, Role
+from eventer_mcp.services.events import create_event
 from eventer_mcp.services.users import create_user
 
 
@@ -28,3 +29,13 @@ def add_guest(session: Session) -> Callable[[str, str], None]:
         session.flush()
 
     return add
+
+
+@pytest.fixture
+def new_event(session: Session) -> Callable[[str], str]:
+    """`new_event(host_id)` -> id of a New Year party hosted by that user."""
+
+    def make(host_id: str) -> str:
+        return create_event(session, host_id, title="New Year party", event_date="2026-12-31").id
+
+    return make

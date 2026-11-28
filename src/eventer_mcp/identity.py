@@ -6,14 +6,18 @@ argument. If a tool took `user_id`, the model could simply act as anyone.
 Modes:
 - tests:  `with override(user_id):` forces the caller (the in-memory test client has no auth)
 - stdio:  EVENTER_TOKEN env var -> its user; not set -> the auto-created local user
-- HTTP:   bearer token from the request, via the SDK's TokenVerifier (milestone M6).
-          The stdio fallback will be switched off there.
+- HTTP:   bearer token from the request. The SDK's TokenVerifier (milestone M6) checks
+          it and records the user id; we read it with get_access_token().
+          NO fallback here: a request without a valid token is refused, never "Me".
+          (Fail closed: if in doubt, deny.)
 """
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Literal
 
+from mcp.server.auth.middleware.auth_context import get_access_token
 from sqlmodel import Session
 
 from eventer_mcp.config import Settings
@@ -23,6 +27,8 @@ from eventer_mcp.services.users import find_user_by_token, get_or_create_local_u
 # A ContextVar is like a global variable, but each async task / thread sees its own
 # value. So an override in one test (or request) can never leak into another.
 _override: ContextVar[str | None] = ContextVar("eventer_identity_override", default=None)
+
+Transport = Literal["stdio", "http"]
 
 
 @contextmanager
@@ -35,11 +41,21 @@ def override(user_id: str) -> Iterator[None]:
         _override.reset(reset_token)  # restore the previous value, even on errors
 
 
-def current_user_id(session: Session, settings: Settings) -> str:
-    """The id of the user making the current call. Raises Unauthenticated if unknown."""
+def current_user_id(session: Session, settings: Settings, *, transport: Transport) -> str:
+    """The id of the user making the current call. Raises Unauthenticated if unknown.
+
+    `transport` is required on purpose: the caller must say which rules apply, so
+    HTTP can never accidentally get the stdio "local user" fallback.
+    """
     forced = _override.get()
     if forced is not None:
         return forced
+
+    if transport == "http":
+        access = get_access_token()
+        if access is None:
+            raise Unauthenticated("Missing or invalid bearer token.")
+        return access.client_id  # our TokenVerifier stores the user id here (M6)
 
     if settings.token is not None:
         user = find_user_by_token(session, settings.token)

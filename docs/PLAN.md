@@ -76,8 +76,8 @@ Use the v2 docs: https://py.sdk.modelcontextprotocol.io/ (Tools, Structured Outp
 ### 1.4 Data & conventions
 
 - Data model: see brief §7 (unchanged).
-- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 6 chars, uppercase, no look-alikes (no 0/O/1/I).
-- Money: integer agorot + currency (default `ILS`). Input accepts `"340"`, `340`, `"12.50"` → parsed with `Decimal`. Output gives both `amount_minor` and `"₪340.00"`.
+- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 8 chars (~10¹², hard to brute-force), uppercase, no look-alikes (no 0/O/1/I), expire after 30 days by default.
+- Money: integer agorot + currency (default `ILS`), 64-bit columns, max 10,000,000 per amount. Input accepts `"340"`, `340`, `"12.50"`, `"1,500"` → parsed with `Decimal`; a comma anywhere but a thousands position (`"12,50"`) is refused, never guessed. Output gives both `amount_minor` and `"₪340.00"`.
 - Dates: ISO `YYYY-MM-DD`; timestamps stored UTC.
 - DB: sync SQLModel engine. Local default path: `%USERPROFILE%\.eventer-mcp\eventer.db` (via `platformdirs` or `Path.home()`), override with `DATABASE_URL`. Tables via `create_all` until M6, then Alembic.
 - Errors (`errors.py`): `NotFound`, `Forbidden`, `Conflict`, `InvalidInput` → all subclass `DomainError`.
@@ -139,7 +139,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **0.2 Scaffold.** `uv init --package eventer-mcp` (src layout); add deps above; ruff/pyright/pytest config in `pyproject.toml`; `.gitignore` (incl. `.env`, `*.db`); `.env.example`; LICENSE; copy `CLAUDE.md` + `docs/PLAN.md` + `docs/EVENT_MCP_BRIEF.md`. ✅ `uv run pytest` runs one dummy test.
 - [x] **0.3 Hello server.** `app.py` with `MCPServer("eventer")` + a `ping` tool; `cli.py` with `run --transport stdio`. ✅ `ping` works in MCP Inspector.
 - [x] **0.4 First e2e test.** `tests/e2e/test_ping.py` using the in-memory `Client` (see Testing docs). ✅ passes.
-- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fail under 80% on `services/` + `algorithms/`). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
+- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package — stricter than services/algorithms only). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
 - [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
 ### M1 — Events, identity, invites (3 sessions, → Nov 28)
@@ -148,8 +148,8 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
 - [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
-- [ ] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
-- [ ] **1.6 Tools.** `schemas.py` outputs; `tools/events.py` with annotations + model-friendly docstrings; DomainError → ToolError. e2e test: host creates + invites, Dana joins. ✅ scenarios 1–2 in Claude Desktop with two entries (host + Dana).
+- [x] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
+- [ ] **1.6 Tools.** `schemas.py` outputs; `tools/events.py` with annotations + model-friendly docstrings; DomainError → ToolError; raw `IntegrityError` (e.g. two simultaneous joins) → Conflict; results converted to schemas inside the transaction. e2e test: host creates + invites, Dana joins. ✅ scenarios 1–2 in Claude Desktop with two entries (host + Dana).
 
 ### M2 — Items & shopping list (2 sessions, → Dec 1)
 
@@ -180,7 +180,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
 - [ ] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup.
-- [ ] **6.1 HTTP mode.** `TokenVerifier` → user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
+- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
 - [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green.
 - [ ] **6.4 Docker + deploy.** Dockerfile (uv, non-root, uvicorn), secrets set on host. **[OK]** before deploying. ✅ two users edit the same event through the hosted URL.

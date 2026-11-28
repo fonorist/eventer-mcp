@@ -10,14 +10,18 @@ from datetime import date
 from sqlmodel import Session, col, func, select
 
 from eventer_mcp.errors import InvalidInput
-from eventer_mcp.models import Event, Membership, Role, User
+from eventer_mcp.models import (
+    EVENT_NOTES_MAX,
+    LOCATION_MAX,
+    TITLE_MAX,
+    Event,
+    Membership,
+    Role,
+    User,
+)
 from eventer_mcp.money import AmountInput, normalize_currency, parse_amount
 from eventer_mcp.services._perms import require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text, clean_text, parse_date
-
-TITLE_MAX = 120
-LOCATION_MAX = 200
-NOTES_MAX = 2000
 
 
 @dataclass(frozen=True)
@@ -56,8 +60,7 @@ def create_event(
         location=clean_optional_text(location, "Location", LOCATION_MAX),
         budget_minor=None if budget is None else parse_amount(budget, allow_zero=True),
         currency=normalize_currency(currency),
-        notes=clean_optional_text(notes, "Notes", NOTES_MAX),
-        host_user_id=actor_id,
+        notes=clean_optional_text(notes, "Notes", EVENT_NOTES_MAX),
     )
     session.add(event)
     # Same transaction: there is never an event without its host membership.
@@ -80,14 +83,18 @@ def list_my_events(session: Session, actor_id: str) -> list[MyEvent]:
 def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
     """Event details for members. Non-members get NotFound."""
     event, membership = require_member(session, event_id, actor_id)
-    host = session.get(User, event.host_user_id)
+    host_name = session.exec(
+        select(User.display_name)
+        .join(Membership, col(Membership.user_id) == col(User.id))
+        .where(Membership.event_id == event_id, Membership.role == Role.HOST)
+    ).one()
     member_count = session.exec(
         select(func.count()).select_from(Membership).where(Membership.event_id == event_id)
     ).one()
     return EventSummary(
         event=event,
         my_role=membership.role,
-        host_name=host.display_name if host else "unknown",
+        host_name=host_name,
         member_count=member_count,
     )
 
@@ -124,7 +131,7 @@ def update_event(
         # Note for M4: once expenses exist, changing currency must be refused.
         event.currency = normalize_currency(currency)
     if notes is not None:
-        event.notes = clean_optional_text(notes, "Notes", NOTES_MAX)
+        event.notes = clean_optional_text(notes, "Notes", EVENT_NOTES_MAX)
 
     session.add(event)
     session.flush()

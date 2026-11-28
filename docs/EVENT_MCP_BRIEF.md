@@ -79,9 +79,10 @@ Rules:
 ## 7. Data model (draft)
 
 - **User**: id, display_name, token_hash, created_at
-- **Event**: id, title, date, location, budget_minor, currency, notes, host_user_id, created_at
+- **Event**: id, title, event_date, location, budget_minor, currency, notes, created_at (the host is stored only as Membership.role = host; one host per event, enforced by a unique index)
 - **Invite**: code, event_id, created_by, expires_at, max_uses, uses
 - **Membership**: event_id, user_id, role (host|guest), dietary, notes, joined_at
+- **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests)
 - **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, created_by, status (open|claimed|done)
 - **Claim**: item_id, user_id, quantity
 - **Expense**: id, event_id, paid_by, amount_minor, description, created_at
@@ -115,7 +116,7 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `get_event(event_id)` | member | summary: guests, item stats, budget used, santa status |
 | | `update_event(event_id, …)` | host | |
 | | `create_invite(event_id, max_uses?, expires_in_days?)` | host | returns code |
-| | `join_event(invite_code, display_name?, dietary?)` | any user | |
+| | `join_event(invite_code, dietary?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
 | Guests | `list_guests(event_id)` | member | includes dietary |
 | | `update_my_membership(event_id, dietary?, notes?)` | member | |
 | | `remove_guest(event_id, user_id)` | host | destructive |
@@ -140,6 +141,9 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 **Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
 
 Privacy rule to test hard: no tool, resource or error message may leak another person's Santa pair — including the host's.
+
+Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
+a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").
 
 ## 10. Algorithms
 

@@ -19,7 +19,9 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 ## Rules
 - Layers: `tools/` (thin MCP layer) → `services/` (logic + permissions, no MCP imports) → `algorithms/` (pure functions) → `models.py`/`db.py`.
 - Services take `(session, actor_id, ...)`. Identity comes from `identity.current_user_id()`, **never from a tool argument**.
-- Money = integer agorot + currency. Never floats.
+- Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
+- Length limits live once in `models.py` (`NAME_MAX`, `DIETARY_MAX`, ...); services import them, never redefine them.
+- No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Non-members get "not found", not "forbidden".
 - Secret Santa pairs are never returned except giver → own receiver. Not even to the host. Not in errors.
 - Errors: raise `DomainError` subclasses in services; tools turn them into actionable `ToolError` messages.

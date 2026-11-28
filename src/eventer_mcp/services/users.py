@@ -4,11 +4,10 @@ from dataclasses import dataclass
 
 from sqlmodel import Session, col, select
 
-from eventer_mcp.models import User
+from eventer_mcp.models import NAME_MAX, User
 from eventer_mcp.services._validate import clean_text
 from eventer_mcp.tokens import hash_token, new_token
 
-MAX_NAME_LENGTH = 60
 LOCAL_USER_NAME = "Me"
 
 
@@ -22,7 +21,7 @@ class NewUser:
 
 def clean_display_name(name: str) -> str:
     """Trim spaces and enforce 1-60 characters, with a message the model can act on."""
-    return clean_text(name, "Display name", MAX_NAME_LENGTH)
+    return clean_text(name, "Display name", NAME_MAX)
 
 
 def create_user(session: Session, display_name: str) -> NewUser:

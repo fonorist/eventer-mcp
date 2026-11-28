@@ -5,6 +5,7 @@ and splits stop adding up. Integers in the smallest unit are exact. We only conv
 at the edges: parse what the model sends in, format what we send back.
 """
 
+import re
 from decimal import Decimal, InvalidOperation
 
 from eventer_mcp.errors import InvalidInput
@@ -13,6 +14,14 @@ from eventer_mcp.errors import InvalidInput
 CURRENCY_SYMBOLS = {"ILS": "₪", "USD": "$", "EUR": "€", "GBP": "£"}
 DEFAULT_CURRENCY = "ILS"
 MINOR_PER_MAJOR = 100
+# Upper limit: 10 million (in any currency) - far above any party, and a clear error
+# instead of a database overflow if the model sends nonsense like "1e12".
+MAX_AMOUNT_MINOR = 10_000_000 * MINOR_PER_MAJOR
+
+# Commas are only allowed as thousands separators: "1,500" or "12,345.67".
+# Anything else ("12,50" in European style) is refused, never guessed: reading it as
+# 1250 would be a silent 100x error.
+_THOUSANDS = re.compile(r"\d{1,3}(,\d{3})+(\.\d+)?")
 
 AmountInput = str | int | float | Decimal
 
@@ -45,7 +54,14 @@ def parse_amount(value: AmountInput, *, allow_zero: bool = False) -> int:
         text = value.strip()
         for symbol in CURRENCY_SYMBOLS.values():
             text = text.replace(symbol, "")
-        text = text.replace(",", "").strip()  # thousands separators: "1,500"
+        text = text.strip()
+        if "," in text:
+            if not _THOUSANDS.fullmatch(text):
+                raise InvalidInput(
+                    f"'{value}' is ambiguous: use a dot for decimals (12.50) "
+                    "and commas only for thousands (1,500)."
+                )
+            text = text.replace(",", "")
     else:
         text = str(value)
 
@@ -64,6 +80,8 @@ def parse_amount(value: AmountInput, *, allow_zero: bool = False) -> int:
     minor = amount * MINOR_PER_MAJOR
     if minor != minor.to_integral_value():
         raise InvalidInput(f"'{value}' has more than 2 decimal places.")
+    if minor > MAX_AMOUNT_MINOR:
+        raise InvalidInput(f"'{value}' is too large (max {format_amount(MAX_AMOUNT_MINOR)}).")
     return int(minor)
 
 

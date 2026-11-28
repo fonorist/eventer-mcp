@@ -12,11 +12,22 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, TypeDecorator
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, TypeDecorator, text
+from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
 from eventer_mcp import ids
 from eventer_mcp.money import DEFAULT_CURRENCY
+
+# Length limits, defined ONCE: used for the column sizes here and for the input
+# checks in the services, so the two can never drift apart.
+NAME_MAX = 60
+TITLE_MAX = 120
+LOCATION_MAX = 200
+EVENT_NOTES_MAX = 2000
+DIETARY_MAX = 200
+MEMBER_NOTES_MAX = 500
+INVITE_CODE_MAX = 12
 
 
 def utcnow() -> datetime:
@@ -63,8 +74,20 @@ class Role(StrEnum):
 
 
 class User(SQLModel, table=True):
+    __table_args__ = (
+        # At most ONE local user, even if two server processes start at the same moment.
+        # A "partial" unique index: it only covers rows where is_local is true.
+        Index(
+            "one_local_user",
+            "is_local",
+            unique=True,
+            sqlite_where=text("is_local = 1"),
+            postgresql_where=text("is_local"),
+        ),
+    )
+
     id: str = Field(default_factory=lambda: ids.new_id(ids.USER), primary_key=True)
-    display_name: str = Field(max_length=60)
+    display_name: str = Field(max_length=NAME_MAX)
     # Only the SHA-256 hash of the user's bearer token is stored (task 1.3), never the
     # token itself: a leaked database doesn't leak working tokens. Unique + indexed:
     # it's how every request finds its user.
@@ -78,16 +101,17 @@ class Event(SQLModel, table=True):
     __table_args__ = (CheckConstraint("budget_minor >= 0", name="budget_not_negative"),)
 
     id: str = Field(default_factory=lambda: ids.new_id(ids.EVENT), primary_key=True)
-    title: str = Field(max_length=120)
+    title: str = Field(max_length=TITLE_MAX)
     # Named event_date, not date: a field called `date` would shadow the `date` type.
     event_date: date
-    location: str | None = Field(default=None, max_length=200)
-    # Money in minor units (agorot). None = no budget set.
-    budget_minor: int | None = Field(default=None)
+    location: str | None = Field(default=None, max_length=LOCATION_MAX)
+    # Money in minor units (agorot). None = no budget set. BigInteger = 64-bit: a plain
+    # INTEGER on Postgres is 32-bit and overflows at ~21 million shekels.
+    budget_minor: int | None = Field(default=None, sa_type=BigInteger)
     currency: str = Field(default=DEFAULT_CURRENCY, max_length=3)
-    notes: str | None = Field(default=None, max_length=2000)
-    # Indexed: "events I host" is a common lookup.
-    host_user_id: str = Field(foreign_key="user.id", index=True)
+    notes: str | None = Field(default=None, max_length=EVENT_NOTES_MAX)
+    # No host_user_id column: who hosts an event is stored ONLY in Membership.role,
+    # so there's a single source of truth that can't drift.
     created_at: datetime = _timestamp()
 
 
@@ -97,7 +121,7 @@ class Invite(SQLModel, table=True):
         CheckConstraint("uses >= 0", name="uses_not_negative"),
     )
 
-    code: str = Field(primary_key=True, max_length=12)  # e.g. "X7K2P9"
+    code: str = Field(primary_key=True, max_length=INVITE_CODE_MAX)  # e.g. "X7K2P9AB"
     event_id: str = Field(foreign_key="event.id", index=True)
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
@@ -110,13 +134,41 @@ class Membership(SQLModel, table=True):
     """Link table: which user is in which event, and as what (host/guest).
 
     The primary key is the PAIR (event_id, user_id), so a user can't join the same
-    event twice.
+    event twice. A partial unique index allows only ONE host per event.
     """
+
+    __table_args__ = (
+        Index(
+            "one_host_per_event",
+            "event_id",
+            unique=True,
+            sqlite_where=text("role = 'host'"),
+            postgresql_where=text("role = 'host'"),
+        ),
+    )
 
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     # Indexed separately: "all events I'm in" looks up by user_id alone.
     user_id: str = Field(foreign_key="user.id", primary_key=True, index=True)
-    role: Role = Field(default=Role.GUEST)
-    dietary: str | None = Field(default=None, max_length=200)  # e.g. "vegetarian"
-    notes: str | None = Field(default=None, max_length=500)
+    # Stored as the plain values 'host'/'guest' (not the Python names, not a native
+    # Postgres ENUM type - which would need a migration for every new role).
+    role: Role = Field(
+        default=Role.GUEST,
+        sa_type=SAEnum(
+            Role, native_enum=False, length=10, values_callable=lambda e: [m.value for m in e]
+        ),
+    )
+    # Dietary needs are visible to every member (needed to plan food).
+    dietary: str | None = Field(default=None, max_length=DIETARY_MAX)  # e.g. "vegetarian"
+    # Notes are visible only to the host and the guest themselves (see guests.py).
+    notes: str | None = Field(default=None, max_length=MEMBER_NOTES_MAX)
     joined_at: datetime = _timestamp()
+
+
+class RemovedGuest(SQLModel, table=True):
+    """People the host removed from an event. join_event refuses them, so a removed
+    guest can't simply come back with an invite code everyone else still uses."""
+
+    event_id: str = Field(foreign_key="event.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True)
+    removed_at: datetime = _timestamp()

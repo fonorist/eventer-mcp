@@ -29,8 +29,12 @@ def new_id(prefix: str, length: int = 6) -> str:
     return f"{prefix}_{''.join(secrets.choice(ID_ALPHABET) for _ in range(length))}"
 
 
-def new_invite_code(length: int = 6) -> str:
-    """Random invite code like `X7K2P9`."""
+def new_invite_code(length: int = 8) -> str:
+    """Random invite code like `X7K2P9AB`.
+
+    8 characters = 32**8 = ~10**12 codes: guessing a live code by trying codes over
+    the network is impractical (6 characters, ~10**9, was too easy to brute-force).
+    """
     return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(length))
 
 

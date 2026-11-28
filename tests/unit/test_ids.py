@@ -36,7 +36,7 @@ def test_invite_code_format() -> None:
 
     # Assert
     with check:
-        assert re.fullmatch(r"[A-Z2-9]{6}", code)
+        assert re.fullmatch(r"[A-Z2-9]{8}", code)
     with check:
         assert not set(code) & set("OI01"), "contains look-alike characters"
 

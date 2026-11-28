@@ -76,7 +76,6 @@ def _create_user(name: str) -> int:
     try:
         with session_scope(engine) as session:
             new = create_user(session, name)
-            # Read the values inside the block: after commit the object is expired.
             user_id, display_name, token = new.user.id, new.user.display_name, new.token
     except InvalidInput as error:
         print(f"Error: {error}", file=sys.stderr)

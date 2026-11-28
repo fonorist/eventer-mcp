@@ -1,0 +1,247 @@
+from collections.abc import Callable
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from sqlmodel import Session
+
+from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
+from eventer_mcp.models import Invite, Role, utcnow
+from eventer_mcp.services import invites
+from eventer_mcp.services.events import create_event, list_my_events
+from eventer_mcp.services.guests import remove_guest
+from eventer_mcp.services.users import create_user
+
+NewUser = Callable[[str], str]
+NewEvent = Callable[[str], str]
+AddGuest = Callable[[str, str], None]
+
+
+# --- create_invite --------------------------------------------------------------
+
+
+def test_host_creates_invite_with_limits(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = new_event(george)
+
+    # Act
+    invite = invites.create_invite(session, george, event_id, max_uses=10, expires_in_days=7)
+
+    # Assert
+    assert invite.expires_at is not None
+    expires_in = invite.expires_at - utcnow()
+    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses, expires_in.days) == (
+        8,
+        event_id,
+        10,
+        0,
+        6,  # 6 days + ~23:59:59 left
+    )
+
+
+def test_invites_expire_after_30_days_by_default(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = new_event(george)
+
+    # Act
+    invite = invites.create_invite(session, george, event_id)
+
+    # Assert
+    assert invite.expires_at is not None
+    assert (invite.expires_at - utcnow()).days == 29  # 29 days + ~23:59:59 left
+
+
+def test_guest_cannot_create_invite(
+    session: Session, new_user: NewUser, new_event: NewEvent, add_guest: AddGuest
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    event_id = new_event(george)
+    add_guest(event_id, dana)
+
+    # Act + Assert
+    with pytest.raises(Forbidden):
+        invites.create_invite(session, dana, event_id)
+
+
+@pytest.mark.parametrize(
+    ("max_uses", "expires_in_days", "message"),
+    [(0, 30, "max_uses"), (None, 0, "expires_in_days"), (None, 366, "expires_in_days")],
+)
+def test_create_invite_rejects_bad_limits(
+    session: Session,
+    new_user: NewUser,
+    new_event: NewEvent,
+    max_uses: int | None,
+    expires_in_days: int,
+    message: str,
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = new_event(george)
+
+    # Act + Assert
+    with pytest.raises(InvalidInput, match=message):
+        invites.create_invite(
+            session, george, event_id, max_uses=max_uses, expires_in_days=expires_in_days
+        )
+
+
+# --- join_event -----------------------------------------------------------------
+
+
+def test_guest_joins_with_code_typed_loosely(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    event_id = new_event(george)
+    code = invites.create_invite(session, george, event_id).code
+    typed = f" {code[:4].lower()}-{code[4:].lower()} "  # e.g. " x7k2-p9ab "
+
+    # Act
+    result = invites.join_event(session, dana, typed, dietary="vegetarian")
+
+    # Assert
+    my_events = [e.event.id for e in list_my_events(session, dana)]
+    assert (
+        result.event.id,
+        result.already_member,
+        result.membership.role,
+        result.membership.dietary,
+        my_events,
+    ) == (event_id, False, Role.GUEST, "vegetarian", [event_id])
+
+
+def test_joining_twice_is_harmless_and_spends_no_use(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    event_id = new_event(george)
+    code = invites.create_invite(session, george, event_id, max_uses=1).code
+    invites.join_event(session, dana, code)
+
+    # Act - the invite is now full, but Dana is already in
+    result = invites.join_event(session, dana, code, dietary="vegan")
+
+    # Assert
+    invite = session.get(Invite, code)
+    assert invite is not None
+    assert (result.already_member, result.membership.dietary, invite.uses) == (True, "vegan", 1)
+
+
+def test_existing_member_with_expired_code_is_still_harmless(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1)
+    invites.join_event(session, dana, invite.code)
+    invite.expires_at = utcnow() - timedelta(minutes=1)
+    session.add(invite)
+    session.flush()
+
+    # Act
+    result = invites.join_event(session, dana, invite.code)
+
+    # Assert - "already in", not "expired"
+    assert result.already_member is True
+
+
+def test_removed_guest_cannot_rejoin_with_the_same_code(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    event_id = new_event(george)
+    code = invites.create_invite(session, george, event_id).code
+    invites.join_event(session, dana, code)
+    remove_guest(session, george, event_id, dana)
+
+    # Act + Assert
+    with pytest.raises(Forbidden, match="removed you"):
+        invites.join_event(session, dana, code)
+
+
+def test_too_long_dietary_is_rejected(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    code = invites.create_invite(session, george, new_event(george)).code
+
+    # Act + Assert
+    with pytest.raises(InvalidInput, match="Dietary is too long"):
+        invites.join_event(session, dana, code, dietary="x" * 201)
+
+
+def test_unknown_code_is_rejected(session: Session, new_user: NewUser) -> None:
+    # Arrange
+    dana = new_user("Dana")
+
+    # Act + Assert
+    with pytest.raises(NotFound, match="isn't valid"):
+        invites.join_event(session, dana, "ZZZZZZZZ")
+
+
+def test_expired_code_is_rejected(session: Session, new_user: NewUser, new_event: NewEvent) -> None:
+    # Arrange
+    george, dana = new_user("George"), new_user("Dana")
+    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1)
+    invite.expires_at = utcnow() - timedelta(minutes=1)  # pretend a day has passed
+    session.add(invite)
+    session.flush()
+
+    # Act + Assert
+    with pytest.raises(Conflict, match="expired"):
+        invites.join_event(session, dana, invite.code)
+
+
+def test_used_up_code_is_rejected(session: Session, new_user: NewUser, new_event: NewEvent) -> None:
+    # Arrange
+    george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
+    code = invites.create_invite(session, george, new_event(george), max_uses=1).code
+    invites.join_event(session, dana, code)
+
+    # Act + Assert
+    with pytest.raises(Conflict, match="used up"):
+        invites.join_event(session, alex, code)
+
+
+def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> None:
+    """The race from the design: two guests both see '1 spot left'.
+
+    Two separate sessions (= two connections, like two simultaneous requests) on a
+    real database file. Alex's session loads the invite while it still has a spot,
+    then Dana joins and commits first. Alex's stale copy says '0 uses', but the
+    atomic UPDATE checks the real count in the database and refuses.
+    """
+    # Arrange
+    engine = make_engine(f"sqlite:///{(tmp_path / 'race.db').as_posix()}")
+    init_db(engine)
+    with session_scope(engine) as s:
+        george = create_user(s, "George").user.id
+        dana = create_user(s, "Dana").user.id
+        alex = create_user(s, "Alex").user.id
+        event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
+        code = invites.create_invite(s, george, event_id, max_uses=1).code
+
+    with Session(engine) as alex_session:
+        # Alex's session loads the invite (1 spot left). Keep the reference: the session
+        # only holds objects weakly, and without it the stale copy would be dropped
+        # and silently reloaded - and the race would never happen.
+        stale_copy = alex_session.get(Invite, code)  # noqa: F841
+        with session_scope(engine) as dana_session:
+            invites.join_event(dana_session, dana, code)  # Dana takes it and commits
+
+        # Act + Assert
+        with pytest.raises(Conflict, match="used up"):
+            invites.join_event(alex_session, alex, code)

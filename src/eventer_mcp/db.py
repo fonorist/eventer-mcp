@@ -30,6 +30,11 @@ def make_engine(database_url: str) -> Engine:
         else:
             # Create the folder for the DB file on first run (~/.eventer-mcp/).
             Path(url.database).parent.mkdir(parents=True, exist_ok=True)
+    is_sqlite_file = url.get_backend_name() == "sqlite" and url.database not in (
+        None,
+        "",
+        ":memory:",
+    )
 
     engine = create_engine(url, **kwargs)
 
@@ -37,9 +42,15 @@ def make_engine(database_url: str) -> Engine:
         # SQLite ignores foreign keys unless asked, per connection. Postgres always
         # enforces them; turning them on here keeps local behaviour the same.
         @event.listens_for(engine, "connect")
-        def _enable_foreign_keys(dbapi_connection: Any, _record: Any) -> None:
+        def _configure_sqlite(dbapi_connection: Any, _record: Any) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            if is_sqlite_file:
+                # WAL ("write-ahead log"): readers no longer wait while someone writes.
+                # Matters once several users hit one SQLite file (hosted fallback plan).
+                # Writers still queue; Python's driver waits up to 5 s for the lock
+                # before "database is locked".
+                cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
     return engine
@@ -57,8 +68,11 @@ def session_scope(engine: Engine) -> Iterator[Session]:
     """`with session_scope(engine) as s:` - commit if the block succeeds, roll back if not.
 
     So a service call either fully happens or leaves the DB untouched.
+
+    expire_on_commit=False: objects keep their values after commit instead of being
+    reloaded on next access - so results can still be read after the block ends.
     """
-    with Session(engine) as session:
+    with Session(engine, expire_on_commit=False) as session:
         try:
             yield session
             session.commit()
