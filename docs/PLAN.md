@@ -147,7 +147,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
 - [x] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
 - [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
-- [ ] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
+- [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [ ] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
 - [ ] **1.6 Tools.** `schemas.py` outputs; `tools/events.py` with annotations + model-friendly docstrings; DomainError → ToolError. e2e test: host creates + invites, Dana joins. ✅ scenarios 1–2 in Claude Desktop with two entries (host + Dana).
 
