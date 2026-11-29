@@ -1,0 +1,272 @@
+"""Event, invite and guest tools.
+
+Each tool is thin: parse nothing itself, call one service function inside run_tool(),
+and turn the result into a schema. Docstrings are written for the MODEL: they say what
+the tool does and when to use it, because that's how the model chooses tools.
+"""
+
+from typing import Annotated
+
+from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from sqlmodel import Session
+
+from eventer_mcp import schemas
+from eventer_mcp.models import Role
+from eventer_mcp.services import events, guests, invites
+from eventer_mcp.tools._run import run_tool
+
+# Shared parameter types: the descriptions go into the tool's input schema.
+EventId = Annotated[str, Field(description="Event id, e.g. 'evt_k3x9pa' (from list_my_events).")]
+Amount = Annotated[
+    str | float | None,
+    Field(description="Amount like '1500' or '1,500.50' (dot for decimals). Omit for none."),
+]
+
+READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# Adds something new; calling twice creates two things.
+ADDITIVE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
+# Overwrites existing values; calling twice with the same input changes nothing more.
+OVERWRITES = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+)
+# Changes only the caller's own, easily re-set details: not destructive, so clients don't
+# ask for confirmation on every dietary change.
+UPDATES_MINE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+# Removes something for good; a second identical call fails (already gone).
+REMOVES = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
+)
+
+
+def register(mcp: MCPServer) -> None:
+    """Add all event/guest tools to the server."""
+
+    @mcp.tool(title="Create event", annotations=ADDITIVE)
+    def create_event(
+        title: Annotated[str, Field(description="e.g. 'New Year party'")],
+        date: Annotated[str, Field(description="YYYY-MM-DD, e.g. '2026-12-31'")],
+        location: str | None = None,
+        budget: Amount = None,
+        currency: Annotated[str | None, Field(description="ILS (default), USD, EUR or GBP")] = None,
+        notes: str | None = None,
+    ) -> schemas.EventResult:
+        """Create a new event. The calling user becomes its host.
+
+        Use when the user wants to plan a new gathering. Afterwards, offer to create
+        an invite code (create_invite) so guests can join.
+        """
+
+        def action(session: Session, actor_id: str) -> schemas.EventResult:
+            event = events.create_event(
+                session,
+                actor_id,
+                title=title,
+                event_date=date,
+                location=location,
+                budget=budget,
+                currency=currency,
+                notes=notes,
+            )
+            out = schemas.event_out(event, Role.HOST)
+            return schemas.EventResult(
+                summary=f"Created '{out.title}' on {out.date} ({out.id}). You're the host.",
+                event=out,
+            )
+
+        return run_tool(action)
+
+    @mcp.tool(title="List my events", annotations=READ_ONLY)
+    def list_my_events() -> schemas.MyEventsResult:
+        """List the events the user hosts or is a guest of, soonest first.
+
+        Use this to find an event id before calling other event tools.
+        """
+
+        def action(session: Session, actor_id: str) -> schemas.MyEventsResult:
+            mine = events.list_my_events(session, actor_id)
+            items = [
+                schemas.EventListItem(
+                    id=m.event.id,
+                    title=m.event.title,
+                    date=m.event.event_date.isoformat(),
+                    my_role=m.role,
+                )
+                for m in mine
+            ]
+            summary = (
+                f"You're in {len(items)} event(s)."
+                if items
+                else "You're not in any events yet. Create one or join with an invite code."
+            )
+            return schemas.MyEventsResult(summary=summary, events=items)
+
+        return run_tool(action)
+
+    @mcp.tool(title="Get event details", annotations=READ_ONLY)
+    def get_event(event_id: EventId) -> schemas.EventDetailsResult:
+        """Show one event: date, place, budget, host, how many people are in, and your role."""
+
+        def action(session: Session, actor_id: str) -> schemas.EventDetailsResult:
+            details = events.get_event(session, actor_id, event_id)
+            out = schemas.event_out(details.event, details.my_role)
+            return schemas.EventDetailsResult(
+                summary=(
+                    f"'{out.title}' on {out.date}, hosted by {details.host_name}, "
+                    f"{details.member_count} people in."
+                ),
+                event=out,
+                host_name=details.host_name,
+                member_count=details.member_count,
+            )
+
+        return run_tool(action)
+
+    @mcp.tool(title="Update event", annotations=OVERWRITES)
+    def update_event(
+        event_id: EventId,
+        title: str | None = None,
+        date: Annotated[str | None, Field(description="YYYY-MM-DD")] = None,
+        location: Annotated[str | None, Field(description="'' clears it")] = None,
+        budget: Amount = None,
+        currency: str | None = None,
+        notes: Annotated[str | None, Field(description="'' clears it")] = None,
+    ) -> schemas.EventResult:
+        """Change an event's details. Host only. Pass only the fields to change."""
+
+        def action(session: Session, actor_id: str) -> schemas.EventResult:
+            event = events.update_event(
+                session,
+                actor_id,
+                event_id,
+                title=title,
+                event_date=date,
+                location=location,
+                budget=budget,
+                currency=currency,
+                notes=notes,
+            )
+            out = schemas.event_out(event, Role.HOST)
+            return schemas.EventResult(summary=f"Updated '{out.title}' ({out.id}).", event=out)
+
+        return run_tool(action)
+
+    @mcp.tool(title="Create invite code", annotations=ADDITIVE)
+    def create_invite(
+        event_id: EventId,
+        max_uses: Annotated[
+            int | None, Field(description="How many people can use it. Omit for unlimited.")
+        ] = None,
+        expires_in_days: Annotated[int, Field(description="1-365, default 30")] = 30,
+    ) -> schemas.InviteResult:
+        """Create an invite code guests can use to join the event. Host only."""
+
+        def action(session: Session, actor_id: str) -> schemas.InviteResult:
+            created = invites.create_invite(
+                session, actor_id, event_id, max_uses=max_uses, expires_in_days=expires_in_days
+            )
+            return schemas.invite_result(created.invite, created.event_title)
+
+        return run_tool(action)
+
+    @mcp.tool(
+        title="Join event",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,  # joining twice is harmless
+            open_world_hint=False,
+        ),
+    )
+    def join_event(
+        invite_code: Annotated[str, Field(description="The code from the host, e.g. 'X7K2P9AB'")],
+        dietary: Annotated[
+            str | None, Field(description="e.g. 'vegetarian'. Visible to everyone in the event.")
+        ] = None,
+    ) -> schemas.JoinedEvent:
+        """Join an event with an invite code from its host."""
+
+        def action(session: Session, actor_id: str) -> schemas.JoinedEvent:
+            result = invites.join_event(session, actor_id, invite_code, dietary=dietary)
+            out = schemas.event_out(result.event, result.membership.role)
+            summary = (
+                f"You're already in '{out.title}' ({out.date})."
+                if result.already_member
+                else f"You joined '{out.title}' on {out.date} ({out.id})."
+            )
+            return schemas.JoinedEvent(
+                summary=summary, event=out, already_member=result.already_member
+            )
+
+        return run_tool(action)
+
+    @mcp.tool(title="List guests", annotations=READ_ONLY)
+    def list_guests(event_id: EventId) -> schemas.GuestsResult:
+        """Who is in the event: host first, with dietary needs.
+
+        A guest's notes are only shown to the host and to that guest.
+        """
+
+        def action(session: Session, actor_id: str) -> schemas.GuestsResult:
+            people = guests.list_guests(session, actor_id, event_id)
+            out = [
+                schemas.GuestOut(
+                    user_id=g.user_id,
+                    display_name=g.display_name,
+                    role=g.role,
+                    dietary=g.dietary,
+                    notes=g.notes,
+                )
+                for g in people
+            ]
+            dietary = [f"{g.display_name}: {g.dietary}" for g in out if g.dietary]
+            summary = f"{len(out)} people in the event." + (
+                f" Dietary: {'; '.join(dietary)}." if dietary else ""
+            )
+            return schemas.GuestsResult(summary=summary, guests=out)
+
+        return run_tool(action)
+
+    @mcp.tool(title="Update my details", annotations=UPDATES_MINE)
+    def update_my_membership(
+        event_id: EventId,
+        dietary: Annotated[str | None, Field(description="'' clears it")] = None,
+        notes: Annotated[
+            str | None, Field(description="Seen only by you and the host. '' clears it")
+        ] = None,
+    ) -> schemas.MembershipResult:
+        """Change YOUR dietary needs or notes for one event."""
+
+        def action(session: Session, actor_id: str) -> schemas.MembershipResult:
+            m = guests.update_my_membership(
+                session, actor_id, event_id, dietary=dietary, notes=notes
+            )
+            return schemas.MembershipResult(
+                summary="Your details for this event are updated.",
+                event_id=event_id,
+                dietary=m.dietary,
+                notes=m.notes,
+            )
+
+        return run_tool(action)
+
+    @mcp.tool(title="Remove guest", annotations=REMOVES)
+    def remove_guest(
+        event_id: EventId,
+        user_id: Annotated[str, Field(description="The guest's user id (from list_guests)")],
+    ) -> schemas.DoneResult:
+        """Remove a guest from the event. Host only. This is FINAL: they can't rejoin.
+
+        Always confirm with the user before calling: it can't be undone.
+        """
+
+        def action(session: Session, actor_id: str) -> schemas.DoneResult:
+            name = guests.remove_guest(session, actor_id, event_id, user_id)
+            return schemas.DoneResult(summary=f"Removed {name} from the event.")
+
+        return run_tool(action)

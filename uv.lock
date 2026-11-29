@@ -338,6 +338,7 @@ dev = [
     { name = "hypothesis" },
     { name = "pyright" },
     { name = "pytest" },
+    { name = "pytest-check" },
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
@@ -354,6 +355,7 @@ dev = [
     { name = "hypothesis", specifier = ">=6.170.17" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-check", specifier = ">=3.1.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]
@@ -819,6 +821,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/79/42/bb4641652e58dedeac2ec51abc1f8cae4fee4ec63899a0999016229a0f2a/pytest-9.2.0.tar.gz", hash = "sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b", size = 1797555, upload-time = "2026-10-27T21:30:20.728Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl", hash = "sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588", size = 411776, upload-time = "2026-10-27T21:30:19.131Z" },
+]
+
+[[package]]
+name = "pytest-check"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ef/20/98d1f7e561a62ff5db56600bbf5036be0d493942d1fbe799a3398923eb7b/pytest_check-3.1.0.tar.gz", hash = "sha256:fa984e984a894bbfb610f2e27a2a42ccc049beafd5bde1e693dbe74daf4fbfd1", size = 51134, upload-time = "2026-11-18T05:00:48.861Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f0/e0/380f597aff49b86d16aa35a9c5a8dc2503ffd9c5e426e235940ad7081b58/pytest_check-3.1.0-py3-none-any.whl", hash = "sha256:d99d6978879a3fee2983a11d3663a7b8a0559db09c834677e68642659e0b0960", size = 24064, upload-time = "2026-11-18T05:00:47.643Z" },
 ]
 
 [[package]]

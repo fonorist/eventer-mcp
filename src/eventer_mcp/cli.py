@@ -23,7 +23,13 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run the MCP server (default)")
     # stdio = local, launched by Claude Desktop/Code. http = hosted server (milestone M6).
     run.add_argument("--transport", choices=["stdio", "http"], default="stdio")
-    # Later: a `user create --name ...` subcommand (task 1.3).
+
+    # `eventer-mcp user create --name Dana` -> prints the new user's token once.
+    user = sub.add_parser("user", help="manage users")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+    create = user_sub.add_parser("create", help="create a user and print their token")
+    create.add_argument("--name", required=True, help="display name, e.g. Dana")
+
     return parser
 
 
@@ -46,9 +52,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Imported here, not at the top, so `--help` and `--version` don't load the
         # whole server and SDK.
         from eventer_mcp.app import mcp
+        from eventer_mcp.runtime import build_runtime, set_runtime
 
+        # Build the runtime BEFORE serving, with the transport we're about to serve:
+        # the identity rules must match it (M6 will do the same with "http").
+        set_runtime(build_runtime("stdio"))
         # Blocks until the client (e.g. Claude Desktop) closes the connection.
         mcp.run("stdio")
+    elif command == "user":
+        # Only "create" exists so far (argparse enforces it).
+        return _create_user(args.name)
+    return 0
+
+
+def _create_user(name: str) -> int:
+    """Create a user in the configured database and print the token ONCE.
+
+    This is a normal terminal command, not the MCP server, so printing to stdout is fine.
+    """
+    from eventer_mcp.config import load_settings
+    from eventer_mcp.db import init_db, make_engine, session_scope
+    from eventer_mcp.errors import InvalidInput
+    from eventer_mcp.services.users import create_user
+
+    engine = make_engine(load_settings().database_url)
+    init_db(engine)
+    try:
+        with session_scope(engine) as session:
+            new = create_user(session, name)
+            user_id, display_name, token = new.user.id, new.user.display_name, new.token
+    except InvalidInput as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    print(f"Created user {display_name} ({user_id}).")
+    print(f"Token (shown only now - keep it secret): {token}")
+    print('Claude Desktop config: "env": { "EVENTER_TOKEN": "<the token>" }')
     return 0
 
 

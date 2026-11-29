@@ -1,0 +1,145 @@
+"""Invites: the host creates a code, guests join the event with it."""
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import or_, update
+from sqlmodel import Session, col
+
+from eventer_mcp import ids
+from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
+from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
+from eventer_mcp.services._perms import get_membership, require_host
+from eventer_mcp.services._validate import clean_optional_text
+
+DEFAULT_EXPIRY_DAYS = 30
+MAX_EXPIRY_DAYS = 365
+_CODE_ATTEMPTS = 5
+
+
+@dataclass(frozen=True)
+class CreatedInvite:
+    """The new invite plus what callers need to show it (no second lookup)."""
+
+    invite: Invite
+    event_title: str
+
+
+@dataclass(frozen=True)
+class JoinOutcome:
+    event: Event
+    membership: Membership
+    already_member: bool  # True = was already in; nothing changed, no invite use spent
+
+
+def create_invite(
+    session: Session,
+    actor_id: str,
+    event_id: str,
+    *,
+    max_uses: int | None = None,
+    expires_in_days: int = DEFAULT_EXPIRY_DAYS,
+) -> CreatedInvite:
+    """New invite code for an event (host only).
+
+    max_uses None = unlimited. Codes always expire (default 30 days): a code that
+    lives forever is a code that leaks forever.
+    """
+    event = require_host(session, event_id, actor_id)
+    if max_uses is not None and max_uses < 1:
+        raise InvalidInput("max_uses must be at least 1 (or leave it empty for unlimited).")
+    if not 1 <= expires_in_days <= MAX_EXPIRY_DAYS:
+        raise InvalidInput(f"expires_in_days must be between 1 and {MAX_EXPIRY_DAYS}.")
+
+    # ~10**12 possible codes, so a clash is very unlikely - but cheap to handle.
+    for _ in range(_CODE_ATTEMPTS):
+        code = ids.new_invite_code()
+        if session.get(Invite, code) is None:
+            break
+    else:  # pragma: no cover - would need 5 clashes in a row
+        raise Conflict("Couldn't generate a unique invite code. Please try again.")
+
+    invite = Invite(
+        code=code,
+        event_id=event_id,
+        created_by=actor_id,
+        max_uses=max_uses,
+        expires_at=utcnow() + timedelta(days=expires_in_days),
+    )
+    session.add(invite)
+    session.flush()
+    return CreatedInvite(invite=invite, event_title=event.title)
+
+
+def join_event(
+    session: Session,
+    actor_id: str,
+    invite_code: str,
+    *,
+    dietary: str | None = None,
+) -> JoinOutcome:
+    """Join the event behind `invite_code` as a guest.
+
+    Order of checks matters:
+    1. unknown code             -> NotFound
+    2. removed by the host      -> Forbidden (removal is final in v1)
+    3. already a member         -> harmless: no use spent, even if the code expired/is full
+    4. expired / used up        -> Conflict
+    """
+    code = ids.normalize_invite_code(invite_code)
+    invite = session.get(Invite, code)
+    if invite is None:
+        raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
+
+    event = session.get(Event, invite.event_id)
+    if event is None:  # pragma: no cover - impossible: the foreign key guarantees it
+        raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
+
+    if session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id}) is not None:
+        raise Forbidden("The host removed you from this event, so you can't rejoin it.")
+
+    existing = get_membership(session, event.id, actor_id)
+    if existing is not None:
+        if dietary is not None:
+            existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
+            session.add(existing)
+            session.flush()
+        return JoinOutcome(event=event, membership=existing, already_member=True)
+
+    if invite.expires_at <= utcnow():
+        raise Conflict("This invite code has expired. Ask the host for a new one.")
+    _use_invite(session, invite)
+
+    membership = Membership(
+        event_id=event.id,
+        user_id=actor_id,
+        role=Role.GUEST,
+        dietary=clean_optional_text(dietary, "Dietary", DIETARY_MAX),
+    )
+    session.add(membership)
+    session.flush()
+    return JoinOutcome(event=event, membership=membership, already_member=False)
+
+
+def _use_invite(session: Session, invite: Invite) -> None:
+    """Spend one use of the invite - safely, even if two guests join at the same moment.
+
+    Naive version: `if invite.uses < invite.max_uses: invite.uses += 1`. Two guests can
+    both read "1 left" before either saves, and both get in. Instead, check and count
+    in ONE SQL statement; the database runs it atomically:
+
+        UPDATE invite SET uses = uses + 1
+        WHERE code = :code AND (max_uses IS NULL OR uses < max_uses)
+
+    If it changed 0 rows, the invite was already full.
+    """
+    statement = (
+        update(Invite)
+        .where(col(Invite.code) == invite.code)
+        .where(or_(col(Invite.max_uses).is_(None), col(Invite.uses) < col(Invite.max_uses)))
+        .values(uses=col(Invite.uses) + 1)
+    )
+    result = session.connection().execute(statement)
+    if result.rowcount == 0:
+        raise Conflict("This invite code has been used up. Ask the host for a new one.")
+    session.expire(invite)  # our in-memory copy is now stale; reload on next access

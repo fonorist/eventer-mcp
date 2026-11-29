@@ -9,6 +9,7 @@ from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
 
 from eventer_mcp import __version__
+from eventer_mcp.tools import events as event_tools
 
 # The server object. Clients see `name` and `version` when they connect.
 # `instructions` is read by the AI model: it explains what this server is for,
@@ -36,3 +37,7 @@ mcp = MCPServer(
 def ping() -> str:
     """Check that the eventer server is running. Returns 'pong' and the server version."""
     return f"pong (eventer-mcp {__version__})"
+
+
+# All event, invite and guest tools (src/eventer_mcp/tools/events.py).
+event_tools.register(mcp)
