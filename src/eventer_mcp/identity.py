@@ -47,15 +47,17 @@ def current_user_id(session: Session, settings: Settings, *, transport: Transpor
     `transport` is required on purpose: the caller must say which rules apply, so
     HTTP can never accidentally get the stdio "local user" fallback.
     """
-    forced = _override.get()
-    if forced is not None:
-        return forced
-
     if transport == "http":
+        # The test override is deliberately NOT honoured here: over HTTP the only way
+        # to be someone is a verified bearer token. (M6: also check the user exists.)
         access = get_access_token()
         if access is None:
             raise Unauthenticated("Missing or invalid bearer token.")
         return access.client_id  # our TokenVerifier stores the user id here (M6)
+
+    forced = _override.get()
+    if forced is not None:
+        return forced
 
     if settings.token is not None:
         user = find_user_by_token(session, settings.token)

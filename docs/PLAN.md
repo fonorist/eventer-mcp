@@ -192,7 +192,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
 - [ ] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup.
-- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
+- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
 - [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green.
 - [ ] **6.4 Docker + deploy.** Dockerfile (uv, non-root, uvicorn), secrets set on host. **[OK]** before deploying. ✅ two users edit the same event through the hosted URL.
@@ -237,5 +237,7 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 5. Follow the README word for word as a stranger would.
 
 ---
+
+**Maybe later (not planned):** `readmit_guest` (host lets a removed guest back in; today removal is final) · `set_my_name` (rename, refusing names already used in your events).
 
 **If behind:** cut 5.1 polish → Postgres (stay SQLite on a volume) → Windows CI. **Never cut** 3.3 privacy tests or 4.1 settle-up tests.

@@ -55,3 +55,14 @@ class Harness:
 
 def error_text(result: CallToolResult) -> str:
     return " ".join(c.text for c in result.content if isinstance(c, TextContent))
+
+
+def assert_tool_error(result: CallToolResult, expected_fragment: str) -> None:
+    """The call must fail with a message containing `expected_fragment`.
+
+    Two plain asserts with explicit messages, so a failure shows the REAL error text
+    (or the unexpected success) instead of a bare (True, False) != (True, True).
+    """
+    text = error_text(result)
+    assert result.is_error, f"expected an error, got success: {result.structured_content}"
+    assert expected_fragment in text, f"error was: {text!r}"

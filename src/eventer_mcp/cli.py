@@ -52,7 +52,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Imported here, not at the top, so `--help` and `--version` don't load the
         # whole server and SDK.
         from eventer_mcp.app import mcp
+        from eventer_mcp.runtime import build_runtime, set_runtime
 
+        # Build the runtime BEFORE serving, with the transport we're about to serve:
+        # the identity rules must match it (M6 will do the same with "http").
+        set_runtime(build_runtime("stdio"))
         # Blocks until the client (e.g. Claude Desktop) closes the connection.
         mcp.run("stdio")
     elif command == "user":

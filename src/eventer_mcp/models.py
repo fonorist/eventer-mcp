@@ -125,7 +125,7 @@ class Invite(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", index=True)
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
-    expires_at: datetime | None = Field(default=None, sa_type=UTCDateTime)  # None = never
+    expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires (default 30 days)
     max_uses: int | None = Field(default=None)  # None = unlimited
     uses: int = Field(default=0)
 

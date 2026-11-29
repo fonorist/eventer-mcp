@@ -82,7 +82,7 @@ Rules:
 - **Event**: id, title, event_date, location, budget_minor, currency, notes, created_at (the host is stored only as Membership.role = host; one host per event, enforced by a unique index)
 - **Invite**: code, event_id, created_by, expires_at, max_uses, uses
 - **Membership**: event_id, user_id, role (host|guest), dietary, notes, joined_at
-- **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests)
+- **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests; removal is final in v1)
 - **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, created_by, status (open|claimed|done)
 - **Claim**: item_id, user_id, quantity
 - **Expense**: id, event_id, paid_by, amount_minor, description, created_at
@@ -119,7 +119,7 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `join_event(invite_code, dietary?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
 | Guests | `list_guests(event_id)` | member | includes dietary |
 | | `update_my_membership(event_id, dietary?, notes?)` | member | |
-| | `remove_guest(event_id, user_id)` | host | destructive |
+| | `remove_guest(event_id, user_id)` | host | destructive, **final in v1** (removed guests can't rejoin; no undo) |
 | Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?)` | member | dedupe hint if same name exists |
 | | `claim_item(item_id, quantity?)` / `unclaim_item(item_id)` | member | partial claims allowed |
 | | `mark_item_done(item_id)` | claimer or host | |
@@ -141,6 +141,10 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 **Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
 
 Privacy rule to test hard: no tool, resource or error message may leak another person's Santa pair — including the host's.
+
+Display names (decided 2026-11-29): a user's name is set once, when the user is created (`eventer-mcp user create
+--name`, or Project 2's admin endpoint). There is no rename tool in v1 (prevents impersonation); the auto-created local
+user is called "Me".
 
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").

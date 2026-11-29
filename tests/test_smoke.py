@@ -55,19 +55,28 @@ def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
 
 # parametrize = run this same test 3 times, once per argv value.
 @pytest.mark.parametrize("argv", [[], ["run"], ["run", "--transport", "stdio"]])
-def test_cli_runs_stdio_server(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> None:
-    # Arrange - monkeypatch swaps mcp.run for a fake that only records its argument, so
-    # main() doesn't block on a real server. The original is restored after the test.
+def test_cli_runs_stdio_server_with_a_stdio_runtime(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    # Arrange - monkeypatch swaps mcp.run for a fake that records the transport AND the
+    # runtime installed at that moment, so main() doesn't block on a real server.
+    from eventer_mcp import runtime
     from eventer_mcp.app import mcp
 
-    calls: list[str] = []
-    monkeypatch.setattr(mcp, "run", lambda transport: calls.append(transport))
+    runtime.set_runtime(None)
+    seen: list[tuple[str, str]] = []
+
+    def fake_run(transport: str) -> None:
+        installed = runtime.installed_runtime()  # what the CLI set - no lazy fallback here
+        seen.append((transport, installed.transport if installed else "NOT SET"))
+
+    monkeypatch.setattr(mcp, "run", fake_run)
 
     # Act
     exit_code = cli.main(argv)
 
-    # Assert
-    assert (exit_code, calls) == (0, ["stdio"])
+    # Assert - the runtime was built BEFORE serving, with matching transport rules
+    assert (exit_code, seen) == (0, [("stdio", "stdio")])
 
 
 def test_cli_user_create_prints_a_working_token(

@@ -39,5 +39,5 @@ def new_invite_code(length: int = 8) -> str:
 
 
 def normalize_invite_code(code: str) -> str:
-    """Accept what people actually type: ' x7k-2p9 ' -> 'X7K2P9'."""
+    """Accept what people actually type: ' x7k2-p9ab ' -> 'X7K2P9AB'."""
     return code.strip().upper().replace("-", "").replace(" ", "")

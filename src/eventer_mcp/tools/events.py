@@ -15,7 +15,6 @@ from sqlmodel import Session
 from eventer_mcp import schemas
 from eventer_mcp.models import Role
 from eventer_mcp.services import events, guests, invites
-from eventer_mcp.services._perms import require_member
 from eventer_mcp.tools._run import run_tool
 
 # Shared parameter types: the descriptions go into the tool's input schema.
@@ -33,6 +32,15 @@ ADDITIVE = ToolAnnotations(
 # Overwrites existing values; calling twice with the same input changes nothing more.
 OVERWRITES = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+)
+# Changes only the caller's own, easily re-set details: not destructive, so clients don't
+# ask for confirmation on every dietary change.
+UPDATES_MINE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+# Removes something for good; a second identical call fails (already gone).
+REMOVES = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
 )
 
 
@@ -159,11 +167,10 @@ def register(mcp: MCPServer) -> None:
         """Create an invite code guests can use to join the event. Host only."""
 
         def action(session: Session, actor_id: str) -> schemas.InviteResult:
-            invite = invites.create_invite(
+            created = invites.create_invite(
                 session, actor_id, event_id, max_uses=max_uses, expires_in_days=expires_in_days
             )
-            event, _ = require_member(session, event_id, actor_id)
-            return schemas.invite_result(invite, event.title)
+            return schemas.invite_result(created.invite, created.event_title)
 
         return run_tool(action)
 
@@ -181,10 +188,10 @@ def register(mcp: MCPServer) -> None:
         dietary: Annotated[
             str | None, Field(description="e.g. 'vegetarian'. Visible to everyone in the event.")
         ] = None,
-    ) -> schemas.JoinResult:
+    ) -> schemas.JoinedEvent:
         """Join an event with an invite code from its host."""
 
-        def action(session: Session, actor_id: str) -> schemas.JoinResult:
+        def action(session: Session, actor_id: str) -> schemas.JoinedEvent:
             result = invites.join_event(session, actor_id, invite_code, dietary=dietary)
             out = schemas.event_out(result.event, result.membership.role)
             summary = (
@@ -192,7 +199,7 @@ def register(mcp: MCPServer) -> None:
                 if result.already_member
                 else f"You joined '{out.title}' on {out.date} ({out.id})."
             )
-            return schemas.JoinResult(
+            return schemas.JoinedEvent(
                 summary=summary, event=out, already_member=result.already_member
             )
 
@@ -225,7 +232,7 @@ def register(mcp: MCPServer) -> None:
 
         return run_tool(action)
 
-    @mcp.tool(title="Update my details", annotations=OVERWRITES)
+    @mcp.tool(title="Update my details", annotations=UPDATES_MINE)
     def update_my_membership(
         event_id: EventId,
         dietary: Annotated[str | None, Field(description="'' clears it")] = None,
@@ -248,18 +255,18 @@ def register(mcp: MCPServer) -> None:
 
         return run_tool(action)
 
-    @mcp.tool(title="Remove guest", annotations=OVERWRITES)
+    @mcp.tool(title="Remove guest", annotations=REMOVES)
     def remove_guest(
         event_id: EventId,
         user_id: Annotated[str, Field(description="The guest's user id (from list_guests)")],
     ) -> schemas.DoneResult:
-        """Remove a guest from the event. Host only. They can't rejoin with an invite code.
+        """Remove a guest from the event. Host only. This is FINAL: they can't rejoin.
 
-        Confirm with the user before calling: this can't be undone by the guest.
+        Always confirm with the user before calling: it can't be undone.
         """
 
         def action(session: Session, actor_id: str) -> schemas.DoneResult:
-            guests.remove_guest(session, actor_id, event_id, user_id)
-            return schemas.DoneResult(summary=f"Removed {user_id} from the event.")
+            name = guests.remove_guest(session, actor_id, event_id, user_id)
+            return schemas.DoneResult(summary=f"Removed {name} from the event.")
 
         return run_tool(action)

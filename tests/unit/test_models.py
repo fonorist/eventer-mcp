@@ -198,7 +198,14 @@ def test_database_rejects_impossible_invite_numbers(
     host = make_user(session)
     event = make_event(session, host)
     session.add(
-        Invite(code="BAD234", event_id=event.id, created_by=host.id, max_uses=max_uses, uses=uses)
+        Invite(
+            code="BAD234",
+            event_id=event.id,
+            created_by=host.id,
+            expires_at=utcnow(),
+            max_uses=max_uses,
+            uses=uses,
+        )
     )
 
     # Act + Assert - CheckConstraint: the second line of defence after the services

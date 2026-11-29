@@ -29,7 +29,7 @@ def test_host_creates_invite_with_limits(
     event_id = new_event(george)
 
     # Act
-    invite = invites.create_invite(session, george, event_id, max_uses=10, expires_in_days=7)
+    invite = invites.create_invite(session, george, event_id, max_uses=10, expires_in_days=7).invite
 
     # Assert - "about 7 days": a range, because the clock may not have moved at all since
     # the invite was created (common on Windows) or may have moved a little
@@ -37,6 +37,20 @@ def test_host_creates_invite_with_limits(
     expires_in = invite.expires_at - utcnow()
     assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses) == (8, event_id, 10, 0)
     assert timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
+
+
+def test_create_invite_returns_the_event_title(
+    session: Session, new_user: NewUser, new_event: NewEvent
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = new_event(george)
+
+    # Act
+    created = invites.create_invite(session, george, event_id)
+
+    # Assert - callers (tools, Project 2) need no second lookup
+    assert created.event_title == "New Year party"
 
 
 def test_invites_expire_after_30_days_by_default(
@@ -47,7 +61,7 @@ def test_invites_expire_after_30_days_by_default(
     event_id = new_event(george)
 
     # Act
-    invite = invites.create_invite(session, george, event_id)
+    invite = invites.create_invite(session, george, event_id).invite
 
     # Assert - a range, not .days: the clock may not have moved since creation (Windows)
     assert invite.expires_at is not None
@@ -100,7 +114,7 @@ def test_guest_joins_with_code_typed_loosely(
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
     event_id = new_event(george)
-    code = invites.create_invite(session, george, event_id).code
+    code = invites.create_invite(session, george, event_id).invite.code
     typed = f" {code[:4].lower()}-{code[4:].lower()} "  # e.g. " x7k2-p9ab "
 
     # Act
@@ -123,7 +137,7 @@ def test_joining_twice_is_harmless_and_spends_no_use(
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
     event_id = new_event(george)
-    code = invites.create_invite(session, george, event_id, max_uses=1).code
+    code = invites.create_invite(session, george, event_id, max_uses=1).invite.code
     invites.join_event(session, dana, code)
 
     # Act - the invite is now full, but Dana is already in
@@ -140,7 +154,7 @@ def test_existing_member_with_expired_code_is_still_harmless(
 ) -> None:
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
-    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1)
+    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1).invite
     invites.join_event(session, dana, invite.code)
     invite.expires_at = utcnow() - timedelta(minutes=1)
     session.add(invite)
@@ -159,7 +173,7 @@ def test_removed_guest_cannot_rejoin_with_the_same_code(
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
     event_id = new_event(george)
-    code = invites.create_invite(session, george, event_id).code
+    code = invites.create_invite(session, george, event_id).invite.code
     invites.join_event(session, dana, code)
     remove_guest(session, george, event_id, dana)
 
@@ -173,7 +187,7 @@ def test_too_long_dietary_is_rejected(
 ) -> None:
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
-    code = invites.create_invite(session, george, new_event(george)).code
+    code = invites.create_invite(session, george, new_event(george)).invite.code
 
     # Act + Assert
     with pytest.raises(InvalidInput, match="Dietary is too long"):
@@ -192,7 +206,7 @@ def test_unknown_code_is_rejected(session: Session, new_user: NewUser) -> None:
 def test_expired_code_is_rejected(session: Session, new_user: NewUser, new_event: NewEvent) -> None:
     # Arrange
     george, dana = new_user("George"), new_user("Dana")
-    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1)
+    invite = invites.create_invite(session, george, new_event(george), expires_in_days=1).invite
     invite.expires_at = utcnow() - timedelta(minutes=1)  # pretend a day has passed
     session.add(invite)
     session.flush()
@@ -205,7 +219,7 @@ def test_expired_code_is_rejected(session: Session, new_user: NewUser, new_event
 def test_used_up_code_is_rejected(session: Session, new_user: NewUser, new_event: NewEvent) -> None:
     # Arrange
     george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
-    code = invites.create_invite(session, george, new_event(george), max_uses=1).code
+    code = invites.create_invite(session, george, new_event(george), max_uses=1).invite.code
     invites.join_event(session, dana, code)
 
     # Act + Assert
@@ -229,7 +243,7 @@ def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> Non
         dana = create_user(s, "Dana").user.id
         alex = create_user(s, "Alex").user.id
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
-        code = invites.create_invite(s, george, event_id, max_uses=1).code
+        code = invites.create_invite(s, george, event_id, max_uses=1).invite.code
 
     with Session(engine) as alex_session:
         # Alex's session loads the invite (1 spot left). Keep the reference: the session

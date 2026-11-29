@@ -1,11 +1,8 @@
 """The event tools, called the way Claude calls them (in-memory MCP client)."""
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
-from eventer_mcp.tools._run import RETRY_MESSAGE, run_tool
-
-from .harness import Harness, error_text
+from .harness import Harness, assert_tool_error
 
 pytestmark = pytest.mark.anyio  # every test in this file is async
 
@@ -69,7 +66,7 @@ async def test_guest_gets_a_readable_error_when_editing_the_event(app: Harness) 
     result = await app.call("update_event", "Dana", event_id=event["event"]["id"], title="Mine")
 
     # Assert - an error RESULT the model reads, not a crash
-    assert (result.is_error, "Only the host" in error_text(result)) == (True, True)
+    assert_tool_error(result, "Only the host")
 
 
 async def test_stranger_is_told_the_event_does_not_exist(app: Harness) -> None:
@@ -82,7 +79,7 @@ async def test_stranger_is_told_the_event_does_not_exist(app: Harness) -> None:
     result = await app.call("get_event", "Stranger", event_id=event["event"]["id"])
 
     # Assert
-    assert (result.is_error, "not found" in error_text(result)) == (True, True)
+    assert_tool_error(result, "not found")
 
 
 async def test_bad_input_error_tells_the_model_how_to_fix_it(app: Harness) -> None:
@@ -93,7 +90,7 @@ async def test_bad_input_error_tells_the_model_how_to_fix_it(app: Harness) -> No
     result = await app.call("create_event", "George", title="Party", date="31/12/2026")
 
     # Assert
-    assert (result.is_error, "YYYY-MM-DD" in error_text(result)) == (True, True)
+    assert_tool_error(result, "YYYY-MM-DD")
 
 
 async def test_unknown_token_is_refused(app: Harness) -> None:
@@ -104,7 +101,7 @@ async def test_unknown_token_is_refused(app: Harness) -> None:
     result = await app.client.call_tool("list_my_events", {})
 
     # Assert
-    assert (result.is_error, "user create" in error_text(result)) == (True, True)
+    assert_tool_error(result, "user create")
 
 
 async def test_guest_details_and_removal_flow(app: Harness) -> None:
@@ -124,7 +121,7 @@ async def test_guest_details_and_removal_flow(app: Harness) -> None:
 
     # Assert
     assert mine["notes"] == "arrive late"
-    assert (rejoin.is_error, "removed you" in error_text(rejoin)) == (True, True)
+    assert_tool_error(rejoin, "removed you")
     assert dana_events["events"] == []
 
 
@@ -144,34 +141,42 @@ async def test_host_updates_the_event(app: Harness) -> None:
 
 async def test_tool_hints_match_what_the_tools_do(app: Harness) -> None:
     # Act
-    tools = {t.name: t.annotations for t in (await app.client.list_tools()).tools}
+    tools = (await app.client.list_tools()).tools
+
+    # Assert - one dict: a failure shows exactly which tool has which wrong hint
+    hints = {
+        t.name: (
+            bool(t.annotations and t.annotations.read_only_hint),
+            bool(t.annotations and t.annotations.destructive_hint),
+            bool(t.annotations and t.annotations.idempotent_hint),
+        )
+        for t in tools
+    }
+    #          read-only, destructive, idempotent
+    assert hints == {
+        "ping": (True, False, False),
+        "list_my_events": (True, False, False),
+        "get_event": (True, False, False),
+        "list_guests": (True, False, False),
+        "create_event": (False, False, False),
+        "create_invite": (False, False, False),
+        "join_event": (False, False, True),
+        "update_event": (False, True, True),
+        "update_my_membership": (False, False, True),
+        "remove_guest": (False, True, False),
+    }
+
+
+async def test_remove_guest_summary_uses_the_name(app: Harness) -> None:
+    # Arrange
+    app.add_user("George")
+    dana = app.add_user("Dana")
+    event = await app.ok("create_event", "George", title="Party", date="2026-12-31")
+    invite = await app.ok("create_invite", "George", event_id=event["event"]["id"])
+    await app.ok("join_event", "Dana", invite_code=invite["code"])
+
+    # Act
+    removed = await app.ok("remove_guest", "George", event_id=event["event"]["id"], user_id=dana)
 
     # Assert
-    read_only = {name for name, a in tools.items() if a and a.read_only_hint}
-    destructive = {name for name, a in tools.items() if a and a.destructive_hint}
-    assert read_only == {"ping", "list_my_events", "get_event", "list_guests"}
-    assert destructive == {"update_event", "update_my_membership", "remove_guest"}
-
-
-def test_database_clash_becomes_a_retry_message(engine: object) -> None:
-    # Arrange - an action that hits a uniqueness clash, like two identical joins at once
-    from mcp.server.mcpserver.exceptions import ToolError
-
-    from eventer_mcp import runtime
-    from eventer_mcp.config import Settings
-
-    runtime.set_runtime(
-        runtime.Runtime(
-            settings=Settings(database_url="sqlite://", token=None, admin_key=None),
-            transport="stdio",
-            engine=engine,  # type: ignore[arg-type]
-        )
-    )
-
-    def clash(session: object, actor_id: str) -> None:
-        raise IntegrityError("INSERT ...", {}, Exception("UNIQUE constraint failed"))
-
-    # Act + Assert
-    with pytest.raises(ToolError, match="try again") as raised:
-        run_tool(clash)
-    assert str(raised.value) == RETRY_MESSAGE
+    assert removed["summary"] == "Removed Dana from the event."

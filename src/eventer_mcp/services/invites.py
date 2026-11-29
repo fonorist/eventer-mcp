@@ -18,7 +18,15 @@ _CODE_ATTEMPTS = 5
 
 
 @dataclass(frozen=True)
-class JoinResult:
+class CreatedInvite:
+    """The new invite plus what callers need to show it (no second lookup)."""
+
+    invite: Invite
+    event_title: str
+
+
+@dataclass(frozen=True)
+class JoinOutcome:
     event: Event
     membership: Membership
     already_member: bool  # True = was already in; nothing changed, no invite use spent
@@ -31,13 +39,13 @@ def create_invite(
     *,
     max_uses: int | None = None,
     expires_in_days: int = DEFAULT_EXPIRY_DAYS,
-) -> Invite:
+) -> CreatedInvite:
     """New invite code for an event (host only).
 
     max_uses None = unlimited. Codes always expire (default 30 days): a code that
     lives forever is a code that leaks forever.
     """
-    require_host(session, event_id, actor_id)
+    event = require_host(session, event_id, actor_id)
     if max_uses is not None and max_uses < 1:
         raise InvalidInput("max_uses must be at least 1 (or leave it empty for unlimited).")
     if not 1 <= expires_in_days <= MAX_EXPIRY_DAYS:
@@ -60,7 +68,7 @@ def create_invite(
     )
     session.add(invite)
     session.flush()
-    return invite
+    return CreatedInvite(invite=invite, event_title=event.title)
 
 
 def join_event(
@@ -69,12 +77,12 @@ def join_event(
     invite_code: str,
     *,
     dietary: str | None = None,
-) -> JoinResult:
+) -> JoinOutcome:
     """Join the event behind `invite_code` as a guest.
 
     Order of checks matters:
     1. unknown code             -> NotFound
-    2. removed by the host      -> Forbidden (an invite code isn't a way back in)
+    2. removed by the host      -> Forbidden (removal is final in v1)
     3. already a member         -> harmless: no use spent, even if the code expired/is full
     4. expired / used up        -> Conflict
     """
@@ -88,9 +96,7 @@ def join_event(
         raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
 
     if session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id}) is not None:
-        raise Forbidden(
-            "The host removed you from this event. Ask the host if you'd like to rejoin."
-        )
+        raise Forbidden("The host removed you from this event, so you can't rejoin it.")
 
     existing = get_membership(session, event.id, actor_id)
     if existing is not None:
@@ -98,9 +104,9 @@ def join_event(
             existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
             session.add(existing)
             session.flush()
-        return JoinResult(event=event, membership=existing, already_member=True)
+        return JoinOutcome(event=event, membership=existing, already_member=True)
 
-    if invite.expires_at is not None and invite.expires_at <= utcnow():
+    if invite.expires_at <= utcnow():
         raise Conflict("This invite code has expired. Ask the host for a new one.")
     _use_invite(session, invite)
 
@@ -112,7 +118,7 @@ def join_event(
     )
     session.add(membership)
     session.flush()
-    return JoinResult(event=event, membership=membership, already_member=False)
+    return JoinOutcome(event=event, membership=membership, already_member=False)
 
 
 def _use_invite(session: Session, invite: Invite) -> None:

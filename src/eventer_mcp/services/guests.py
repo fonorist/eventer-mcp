@@ -72,11 +72,12 @@ def update_my_membership(
     return membership
 
 
-def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> None:
-    """Remove a guest from the event (host only). The host can't remove themselves.
+def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> str:
+    """Remove a guest from the event (host only). Returns the guest's display name.
 
-    The guest is also put on the event's removed list, so join_event refuses them
-    even with a still-valid invite code.
+    FINAL in v1: the guest goes on the event's removed list, so join_event refuses them
+    with any invite code, and there is no way to undo it (see PLAN "maybe later").
+    The host can't remove themselves.
     Later milestones must also clean up the guest's claims and Santa entry here.
     """
     require_host(session, event_id, actor_id)
@@ -85,6 +86,9 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
     membership = get_membership(session, event_id, user_id)
     if membership is None:
         raise NotFound(f"No guest '{user_id}' in this event. Use list_guests to see who's in.")
+    user = session.get(User, user_id)
+    name = user.display_name if user else user_id
     session.delete(membership)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()
+    return name

@@ -61,11 +61,11 @@ class InviteResult(BaseModel):
     summary: str
     code: str
     event_id: str
-    expires_at: str  # ISO timestamp, UTC
+    expires_at: str  # ISO timestamp, UTC (every invite expires)
     max_uses: int | None
 
 
-class JoinResult(BaseModel):
+class JoinedEvent(BaseModel):
     summary: str
     event: EventOut
     already_member: bool
@@ -108,7 +108,7 @@ def iso(moment: datetime) -> str:
 
 
 def invite_result(invite: Invite, event_title: str) -> InviteResult:
-    expires = iso(invite.expires_at) if invite.expires_at else ""
+    expires = iso(invite.expires_at)
     uses = "unlimited uses" if invite.max_uses is None else f"up to {invite.max_uses} uses"
     return InviteResult(
         summary=(

@@ -93,3 +93,12 @@ def test_http_uses_the_verified_token_user(
 
     # Assert
     assert user_id == dana
+
+
+def test_test_override_is_ignored_over_http(session: Session) -> None:
+    # Arrange - even if something set the override, HTTP needs a real verified token
+    settings = load_settings({})
+
+    # Act + Assert
+    with identity.override("usr_forced"), pytest.raises(Unauthenticated):
+        identity.current_user_id(session, settings, transport="http")
