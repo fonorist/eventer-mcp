@@ -9,6 +9,14 @@ from sqlmodel import Session
 from eventer_mcp.db import init_db, make_engine
 
 
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Safety net for EVERY test: if code reads settings from the environment, it gets
+    an in-memory database and no token - never the developer's ~/.eventer-mcp file."""
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    monkeypatch.delenv("EVENTER_TOKEN", raising=False)
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     """The MCP SDK is async (built on anyio). Tests marked `@pytest.mark.anyio`

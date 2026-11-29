@@ -1,0 +1,57 @@
+"""End-to-end fixtures: a real MCP client talking to our server, with real tokens.
+
+Users are switched the same way Claude Desktop does it: each "user" is the server
+running with that user's EVENTER_TOKEN. So these tests exercise the real identity
+path, not a test-only shortcut.
+"""
+
+from typing import Any
+
+from mcp import Client
+from mcp.types import CallToolResult, TextContent
+from sqlalchemy import Engine
+
+from eventer_mcp import runtime
+from eventer_mcp.config import Settings
+from eventer_mcp.db import session_scope
+from eventer_mcp.services.users import create_user
+
+
+class Harness:
+    def __init__(self, engine: Engine, client: Client) -> None:
+        self.engine = engine
+        self.client = client
+        self.tokens: dict[str, str] = {}
+        self.ids: dict[str, str] = {}
+
+    def add_user(self, name: str) -> str:
+        with session_scope(self.engine) as session:
+            new = create_user(session, name)
+            self.tokens[name], self.ids[name] = new.token, new.user.id
+        return self.ids[name]
+
+    def act_as(self, name: str | None, token: str | None = None) -> None:
+        """Following calls come from `name` (or from a raw token, e.g. a wrong one)."""
+        settings = Settings(
+            database_url="sqlite://",
+            token=token if token is not None else self.tokens[name] if name else None,
+            admin_key=None,
+        )
+        runtime.set_runtime(
+            runtime.Runtime(settings=settings, transport="stdio", engine=self.engine)
+        )
+
+    async def call(self, name: str, user: str, **arguments: Any) -> CallToolResult:
+        self.act_as(user)
+        return await self.client.call_tool(name, arguments)
+
+    async def ok(self, name: str, user: str, **arguments: Any) -> dict[str, Any]:
+        """Call a tool that must succeed; return its structured output."""
+        result = await self.call(name, user, **arguments)
+        assert not result.is_error, error_text(result)
+        assert result.structured_content is not None
+        return result.structured_content
+
+
+def error_text(result: CallToolResult) -> str:
+    return " ".join(c.text for c in result.content if isinstance(c, TextContent))

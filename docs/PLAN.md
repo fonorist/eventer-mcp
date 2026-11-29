@@ -150,7 +150,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [x] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
 - [ ] **1.6 Tools** (≈1.5–2 h; can split into A + B).
-  - [ ] **1.6a Tools + tests** (≈1 h).
+  - [x] **1.6a Tools + tests** (≈1 h).
     - `schemas.py`: Pydantic output models for the 9 tools (built *inside* the transaction).
     - `tools/events.py`: `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event`, `list_guests`, `update_my_membership`, `remove_guest`.
     - Each tool: docstring written for the model (what it does + when to use it), annotations (read-only for list/get, destructive for `remove_guest`), structured output + one-line summary ("Created *New Year party* on 2026-12-31 (evt_k3x9pa). You're the host.").
