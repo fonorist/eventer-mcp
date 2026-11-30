@@ -9,8 +9,7 @@ from hypothesis import strategies as st
 from eventer_mcp.algorithms.santa import (
     NoValidAssignment,
     draw_circle,
-    insert_into_circle,
-    remove_from_circle,
+    easy_to_guess,
 )
 
 PEOPLE = ["anna", "ben", "chen", "dana", "eli", "fay"]
@@ -29,11 +28,6 @@ def is_one_circle(pairs: dict[str, str], people: list[str]) -> bool:
 
 def respects(pairs: dict[str, str], exclusions: set[frozenset[str]]) -> bool:
     return all(g != r and frozenset({g, r}) not in exclusions for g, r in pairs.items())
-
-
-def changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
-    """Givers whose target changed (among people present in both)."""
-    return {g for g in after if g in before and before[g] != after[g]}
 
 
 # --- draw_circle ------------------------------------------------------------------
@@ -125,104 +119,7 @@ def test_any_successful_draw_is_a_valid_circle(
     assert (is_one_circle(pairs, people), respects(pairs, exclusions)) == (True, True)
 
 
-# --- remove_from_circle -----------------------------------------------------------
-
-
-def circle(*people: str) -> dict[str, str]:
-    return {g: people[(i + 1) % len(people)] for i, g in enumerate(people)}
-
-
-def test_leaving_changes_only_the_givers_target() -> None:
-    # Arrange - anna -> ben -> chen -> dana -> anna; chen leaves
-    before = circle("anna", "ben", "chen", "dana")
-
-    # Act
-    after = remove_from_circle(before, "chen", set(), random.Random(0))
-
-    # Assert - only ben (who had chen) changes: he now has dana
-    assert (after, changed(before, after)) == (
-        {"anna": "ben", "ben": "dana", "dana": "anna"},
-        {"ben"},
-    )
-
-
-def test_leaving_with_a_blocked_direct_repair_changes_about_three_people() -> None:
-    # Arrange - ben may not give to dana (couple), so ben -> dana is impossible
-    before = circle("anna", "ben", "chen", "dana", "eli", "fay")
-    exclusions = {frozenset({"ben", "dana"})}
-
-    # Act
-    after = remove_from_circle(before, "chen", exclusions, random.Random(0))
-
-    # Assert
-    people = ["anna", "ben", "dana", "eli", "fay"]
-    assert (
-        is_one_circle(after, people),
-        respects(after, exclusions),
-        len(changed(before, after)) <= 3,
-    ) == (
-        True,
-        True,
-        True,
-    )
-
-
-def test_leaving_when_no_repair_exists_is_refused() -> None:
-    # Arrange - 3 people; after chen leaves, anna and ben are a couple
-    before = circle("anna", "ben", "chen")
-
-    # Act + Assert
-    with pytest.raises(NoValidAssignment):
-        remove_from_circle(before, "chen", {frozenset({"anna", "ben"})}, random.Random(0))
-
-
-def test_removing_someone_not_in_the_circle_is_refused() -> None:
-    # Act + Assert
-    with pytest.raises(ValueError):
-        remove_from_circle(circle("anna", "ben"), "zed", set(), random.Random(0))
-
-
-# --- insert_into_circle -----------------------------------------------------------
-
-
-def test_joining_changes_only_one_givers_target() -> None:
-    # Arrange
-    before = circle("anna", "ben", "chen", "dana")
-
-    # Act
-    after = insert_into_circle(before, "eli", set(), random.Random(0))
-
-    # Assert
-    people = ["anna", "ben", "chen", "dana", "eli"]
-    assert (is_one_circle(after, people), len(changed(before, after))) == (True, 1)
-
-
-def test_joining_respects_exclusions() -> None:
-    # Arrange - eli may only sit between anna and ben (excluded with chen and dana)
-    before = circle("anna", "ben", "chen", "dana")
-    exclusions = {frozenset({"eli", "chen"}), frozenset({"eli", "dana"})}
-
-    # Act
-    after = insert_into_circle(before, "eli", exclusions, random.Random(3))
-
-    # Assert
-    assert (after["anna"], after["eli"]) == ("eli", "ben")
-
-
-def test_joining_with_no_possible_place_is_refused() -> None:
-    # Arrange - eli is excluded with everyone but anna
-    before = circle("anna", "ben", "chen")
-    exclusions = {frozenset({"eli", "ben"}), frozenset({"eli", "chen"})}
-
-    # Act + Assert
-    with pytest.raises(NoValidAssignment):
-        insert_into_circle(before, "eli", exclusions, random.Random(0))
-
-
-def test_joining_twice_is_refused() -> None:
-    # Act + Assert
-    with pytest.raises(ValueError):
-        insert_into_circle(circle("anna", "ben"), "anna", set(), random.Random(0))
+# --- hard inputs ------------------------------------------------------------------
 
 
 def test_no_circle_even_though_everyone_has_two_options() -> None:
@@ -243,11 +140,68 @@ def test_search_budget_stops_runaway_searches(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(santa, "SEARCH_BUDGET", 1)
 
     # Act + Assert
-    with pytest.raises(NoValidAssignment, match="Couldn't find a circle"):
+    with pytest.raises(NoValidAssignment, match="tried several times"):
         draw_circle(PEOPLE, set(), random.Random(0))
 
 
-def test_leaving_a_circle_of_two_leaves_nobody_to_pair() -> None:
+def test_a_huge_event_does_not_hit_the_recursion_limit() -> None:
+    # Arrange - more people than Python's default recursion limit (1000)
+    people = [f"p{i:04}" for i in range(1500)]
+
+    # Act
+    pairs = draw_circle(people, set(), random.Random(0))
+
+    # Assert
+    assert is_one_circle(pairs, people)
+
+
+def test_a_failed_attempt_is_retried_from_a_fresh_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange - the first attempt "runs out of steps"; the second is real
+    import eventer_mcp.algorithms.santa as santa
+
+    real_search = santa._search  # pyright: ignore[reportPrivateUsage]
+    calls: list[int] = []
+
+    def first_attempt_gives_up(*args: object, **kwargs: object) -> list[str] | str:
+        calls.append(1)
+        if len(calls) == 1:
+            return santa._OUT_OF_STEPS  # pyright: ignore[reportPrivateUsage]
+        return real_search(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(santa, "_search", first_attempt_gives_up)
+
+    # Act
+    pairs = draw_circle(PEOPLE, set(), random.Random(0))
+
+    # Assert
+    assert (len(calls), is_one_circle(pairs, PEOPLE)) == (2, True)
+
+
+# --- easy_to_guess (small groups, decided 2026-12-01) --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("people", "excluded", "expected"),
+    [
+        (["a", "b"], [], True),  # 2 people: obviously
+        (["a", "b", "c"], [], True),  # 2 circles; your target tells you which
+        (["a", "b", "c", "d"], [], False),  # 6 circles; every step is in 2 of them
+        (["a", "b", "c", "d"], [("a", "c")], True),  # couple: only a-b-c-d and reverse
+        (["a", "b", "c", "d", "e"], [], False),
+        (["a", "b", "c", "d", "e"], [("a", "b")], False),
+    ],
+)
+def test_easy_to_guess(people: list[str], excluded: list[tuple[str, str]], expected: bool) -> None:
+    # Act
+    result = easy_to_guess(people, {frozenset(e) for e in excluded})
+
+    # Assert
+    assert result is expected
+
+
+def test_easy_to_guess_skips_big_groups() -> None:
+    # Arrange - more people than are checked exactly
+    people = [f"p{i}" for i in range(9)]
+
     # Act + Assert
-    with pytest.raises(NoValidAssignment, match="at least 2"):
-        remove_from_circle(circle("anna", "ben"), "ben", set(), random.Random(0))
+    assert easy_to_guess(people, set()) is False

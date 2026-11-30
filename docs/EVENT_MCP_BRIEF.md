@@ -2,7 +2,7 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status (2026-11-30): M0 + M1 merged; M2 (items, shopping list, labels) done on branch `m2-items`, awaiting Claude Desktop check + merge.
+> Status (2026-11-30): M0–M2 merged (M2's Claude Desktop check still open); M3 (Secret Santa) done on branch `m3-santa`, Claude Desktop ✅, awaiting PR review + merge.
 > Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---
@@ -89,9 +89,9 @@ Rules:
 - **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at
 - **ExpenseShare**: expense_id, user_id, share_minor (sum == amount; distribute remainder deterministically)
 - **Payment**: id, event_id, from_user, to_user, amount_minor, created_at
-- **SantaConfig**: event_id, budget_minor, status (setup|drawn), drawn_at
+- **SantaConfig**: event_id, budget_minor, drawn_at (set = drawn), updated_at (the Santa lock)
 - **SantaExclusion**: event_id, user_a, user_b (symmetric)
-- **SantaParticipant**: event_id, user_id, wishlist
+- **SantaParticipant**: event_id, user_id, active (false = opted out), wishlist (optional)
 - **SantaPair**: event_id, giver_id, receiver_id  (never returned except giver → own receiver)
 
 ## 8. Identity & auth (decided 2026-11-23)
@@ -114,8 +114,8 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 |---|---|---|---|
 | Events | `create_event(title, date, location?, budget?, currency?, notes?)` | any user | caller becomes host |
 | | `list_my_events()` | user | read-only |
-| | `get_event(event_id)` | member | summary: guests, item stats, budget used, santa status |
-| | `update_event(event_id, …)` | host | |
+| | `get_event(event_id)` | member | summary: guests, budget; item stats + Santa status planned in M5 (5.1) |
+| | `update_event(event_id, …)` | host | `budget=''` removes it; currency only while the event has no amounts |
 | | `create_invite(event_id, max_uses?, expires_in_days?)` | host | returns code |
 | | `join_event(invite_code, dietary?, excludes?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
 | Guests | `list_guests(event_id)` | member | includes dietary |
@@ -128,13 +128,13 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `reopen_item(item_id)` | host | undo done; drops removed guests' claims; dropped units stay dropped |
 | | `delete_item(item_id)` | creator or host | destructive; refused while done (reopen first) |
 | | `shopping_list(event_id, group_by="assignee"\|"category", only_open?)` | member | totals of est. cost |
-| Santa | `santa_setup(event_id, budget?, exclusions?)` | host | optional per event; everyone in by default; exclusions = user-id pairs, locked after the draw |
+| Santa | `santa_setup(event_id, budget?, exclusions?)` | host | optional per event; everyone in unless opted out; `budget=''` removes it; exclusions = user-id pairs, locked after the draw |
 | | `santa_draw(event_id)` | host | refuses if already drawn unless `santa_reset(confirm=True)` first |
 | | `santa_reset(event_id, confirm)` | host | destructive |
 | | `my_santa_target(event_id)` | participant | ONLY caller's own receiver + their wishlist |
 | | `set_santa_wishlist(event_id, wishlist)` | member | optional; '' removes it; only your Santa sees it |
-| | `set_santa_participation(event_id, take_part)` | member | opt out / back in; after the draw the circle is repaired |
-| | `santa_status(event_id)` | member | drawn yes/no, participant count — never pairs |
+| | `set_santa_participation(event_id, take_part)` | member | opt out / back in; after the draw: opting out = fresh circle for everyone left, opting back in counts from the next draw |
+| | `santa_status(event_id)` | member | drawn yes/no, count in the round, count waiting for the next draw, small-group warning — never pairs |
 | Expenses | `add_expense(event_id, amount, description, split_among?, exclude?)` | member | payer = caller; default split = all members |
 | | `list_expenses(event_id)` | member | |
 | | `balances(event_id)` | member | net per person (expenses − shares ± payments) |
@@ -172,13 +172,22 @@ Secret Santa (decided 2026-11-30):
   "no wishlist — surprise them". (No event-wide on/off switch.)
 - The draw is ONE BIG CIRCLE (A→B→C→…→A): no two people simply swap gifts. Exclusions (e.g. couples) are symmetric
   and always respected.
-- Everyone in the event takes part by default; each guest can opt out (or back in) themselves. Guests joining before
-  the draw are included automatically.
-- Changes after the draw REPAIR the circle instead of redrawing: someone leaving → only their giver gets a new target
-  (if an exclusion blocks that, the smallest other change, ~3 people); someone joining → slotted in, only one person's
-  target changes. Only if no repair is possible does the host have to redraw.
+- Everyone in the event takes part unless they opt out (stored: only opt-outs + wishlists, so "taking part" =
+  members minus opt-outs - nothing to keep in step). Guests joining before the draw are included automatically.
+- After the draw (decided 2026-12-01, replacing "repair the circle"): someone leaving (opt out or removed) → a FRESH
+  circle for everyone still taking part; opting out always works. If no circle is possible, the draw is cleared and
+  the host fixes exclusions and draws again. Someone joining or opting back in → in from the NEXT draw (a host
+  reset + draw, or a fresh circle drawn because someone left); status shows how many are waiting. Why: with small repairs, whoever's target changed could work out another person's pair
+  from what they knew before (review of PR m3-santa). Cost: people may need a new gift.
+- Small groups (decided 2026-12-01, accepted limit): with 3 people (any Secret Santa) or 4 with a couple excluded,
+  so few circles are possible that people can work out the whole circle - including who has them - from their own
+  target. The one-circle rule stays; the draw happens, `santa_status.easy_to_guess` is true and the host is warned.
+  (Checked exactly for up to 7 people.)
 - A wishlist is visible only to that person's Santa (with their name). Nobody — not even the host — ever sees another
   person's pair, in any tool, resource or error message.
+
+Currency (decided 2026-12-01): amounts are never converted, so the event currency can change only while the event
+has no amounts (budget, item estimates, Santa budget). "Set the currency before adding prices."
 
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").

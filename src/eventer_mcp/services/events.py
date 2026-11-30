@@ -9,14 +9,16 @@ from datetime import date
 
 from sqlmodel import Session, col, func, select
 
-from eventer_mcp.errors import InvalidInput
+from eventer_mcp.errors import Conflict, InvalidInput
 from eventer_mcp.models import (
     EVENT_NOTES_MAX,
     LOCATION_MAX,
     TITLE_MAX,
     Event,
+    Item,
     Membership,
     Role,
+    SantaConfig,
     User,
 )
 from eventer_mcp.money import AmountInput, normalize_currency, parse_amount
@@ -100,6 +102,19 @@ def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
     )
 
 
+def _has_amounts(session: Session, event: Event, *, ignore_event_budget: bool = False) -> bool:
+    """Does the event hold any money amount (in its current currency)?
+    ignore_event_budget: the same update replaces or clears the event budget anyway.
+    TODO(M4): expenses and payments are amounts too - add them here."""
+    if event.budget_minor is not None and not ignore_event_budget:
+        return True
+    santa = session.get(SantaConfig, event.id)
+    if santa is not None and santa.budget_minor is not None:
+        return True
+    priced = select(Item.id).where(Item.event_id == event.id, col(Item.est_cost_minor).is_not(None))
+    return session.exec(priced.limit(1)).first() is not None
+
+
 def update_event(
     session: Session,
     actor_id: str,
@@ -127,11 +142,20 @@ def update_event(
         extend_invites_for_new_date(session, event.id, event.event_date)
     if location is not None:
         event.location = clean_optional_text(location, "Location", LOCATION_MAX)
-    if budget is not None:
-        event.budget_minor = parse_amount(budget, allow_zero=True)
-    if currency is not None:
-        # Note for M4: once expenses exist, changing currency must be refused.
+    if currency is not None and normalize_currency(currency) != event.currency:
+        # Decided 2026-12-01: amounts are never converted, so a currency change is only
+        # allowed while the event has no amounts (else ₪100 would silently become $100).
+        if _has_amounts(session, event, ignore_event_budget=budget is not None):
+            raise Conflict(
+                "Set the currency before adding prices: this event already has amounts "
+                "(budget, item estimates or a Secret Santa budget) in "
+                f"{event.currency}, and they would not be converted."
+            )
         event.currency = normalize_currency(currency)
+    if budget == "":
+        event.budget_minor = None
+    elif budget is not None:
+        event.budget_minor = parse_amount(budget, allow_zero=True)
     if notes is not None:
         event.notes = clean_optional_text(notes, "Notes", EVENT_NOTES_MAX)
 

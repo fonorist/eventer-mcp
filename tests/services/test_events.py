@@ -4,9 +4,9 @@ from datetime import date
 import pytest
 from sqlmodel import Session, select
 
-from eventer_mcp.errors import Forbidden, InvalidInput, NotFound
+from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Event, Membership, Role
-from eventer_mcp.services import events
+from eventer_mcp.services import events, items, santa
 
 NewUser = Callable[[str], str]
 AddGuest = Callable[[str, str], None]
@@ -202,6 +202,82 @@ def test_host_can_update_every_field(session: Session, new_user: NewUser) -> Non
         "USD",
         "Bring warm clothes",
     )
+
+
+# --- currency (decided 2026-12-01): only while there are no amounts ---------------------
+
+
+@pytest.mark.parametrize("amount_in", ["event budget", "item estimate", "santa budget"])
+def test_currency_cannot_change_once_amounts_exist(
+    session: Session, new_user: NewUser, amount_in: str
+) -> None:
+    # Arrange - one amount somewhere in the event
+    george = new_user("George")
+    event = party(session, george, budget="1500" if amount_in == "event budget" else None)
+    if amount_in == "item estimate":
+        items.add_item(session, george, event.id, name="Wine", est_cost="120")
+    if amount_in == "santa budget":
+        santa.santa_setup(session, george, event.id, budget="100")
+
+    # Act + Assert - ₪ amounts must never silently become $ amounts
+    with pytest.raises(Conflict, match="Set the currency before adding prices"):
+        events.update_event(session, george, event.id, currency="USD")
+
+
+def test_currency_can_change_when_only_unpriced_items_exist(
+    session: Session, new_user: NewUser
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event = party(session, george)
+    items.add_item(session, george, event.id, name="Salad")
+
+    # Act
+    updated = events.update_event(session, george, event.id, currency="USD")
+
+    # Assert
+    assert updated.currency == "USD"
+
+
+def test_setting_the_same_currency_again_is_fine_with_amounts(
+    session: Session, new_user: NewUser
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event = party(session, george, budget="1500")
+
+    # Act
+    updated = events.update_event(session, george, event.id, currency="ils")
+
+    # Assert
+    assert updated.currency == "ILS"
+
+
+def test_currency_can_change_when_the_same_update_removes_the_only_amount(
+    session: Session, new_user: NewUser
+) -> None:
+    """Review E: the budget being removed in the same call doesn't block the change."""
+    # Arrange
+    george = new_user("George")
+    event = party(session, george, budget="1500")
+
+    # Act
+    updated = events.update_event(session, george, event.id, budget="", currency="USD")
+
+    # Assert
+    assert (updated.currency, updated.budget_minor) == ("USD", None)
+
+
+def test_event_budget_can_be_removed(session: Session, new_user: NewUser) -> None:
+    # Arrange
+    george = new_user("George")
+    event = party(session, george, budget="1500")
+
+    # Act
+    updated = events.update_event(session, george, event.id, budget="")
+
+    # Assert
+    assert updated.budget_minor is None
 
 
 def test_guest_cannot_update(session: Session, new_user: NewUser, add_guest: AddGuest) -> None:

@@ -271,8 +271,12 @@ class SantaStatusResult(BaseModel):
     summary: str
     set_up: bool
     drawn: bool
+    drawn_at: str | None  # ISO, UTC - changes when a fresh circle is drawn
     participants: int
     i_take_part: bool
+    waiting: int  # taking part from the next draw (joined / opted in after this one)
+    i_am_waiting: bool
+    easy_to_guess: bool  # group so small that people can work out the circle
     budget: str | None  # per gift, e.g. '₪100.00'
     budget_minor: int | None
     my_wishlist: str | None  # the caller's own wishlist only
@@ -293,18 +297,35 @@ def santa_status_result(status: SantaStatus, done: str | None = None) -> SantaSt
         state = "Secret Santa isn't set up for this event."
     else:
         budget = _money(status.budget_minor, status.currency)
+        if status.i_take_part:
+            me = "You're in."
+        elif status.i_am_waiting:
+            me = "You're in from the next draw."
+        else:
+            me = "You're not taking part."
         state = (
             f"Secret Santa: {'drawn' if status.drawn else 'not drawn yet'}, "
             f"{status.participants} taking part"
+            + (f" ({status.waiting} more from the next draw)" if status.waiting else "")
             + (f", budget {budget} per gift" if budget else "")
-            + f". You're {'in' if status.i_take_part else 'not taking part'}."
+            + f". {me}"
         )
+        if status.easy_to_guess:
+            state += (
+                " Heads-up: in a group this small, people can work out the whole circle"
+                " (including who has them) from their own target. More people or fewer"
+                " exclusions avoid that."
+            )
     return SantaStatusResult(
         summary=f"{done} {state}" if done else state,
         set_up=status.set_up,
         drawn=status.drawn,
+        drawn_at=iso(status.drawn_at) if status.drawn_at else None,
         participants=status.participants,
         i_take_part=status.i_take_part,
+        waiting=status.waiting,
+        i_am_waiting=status.i_am_waiting,
+        easy_to_guess=status.easy_to_guess,
         budget=_money(status.budget_minor, status.currency),
         budget_minor=status.budget_minor,
         my_wishlist=status.my_wishlist,

@@ -10,22 +10,29 @@ The one allowed exception, my_santa_target, is checked separately: it must show 
 caller's own receiver and nothing else.
 
 When a new read service or tool is added, add it to `everything_visible_to` below.
+
+Review 2026-12-01 found a gap the comparison above can't see: what someone learns from
+how THEIR OWN target changes. Small repairs ("Dana now gives to Alex's old person")
+let them work out a pair. So changes after the draw now draw a fresh circle, and the
+tests at the bottom prove the new circle doesn't depend on the old one at all.
 """
 
 import random
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
+import pytest
 from sqlmodel import Session
 
 from eventer_mcp.errors import Conflict
 from eventer_mcp.services import santa
 from eventer_mcp.services.events import get_event, list_my_events
-from eventer_mcp.services.guests import list_guests
+from eventer_mcp.services.guests import list_guests, remove_guest
 from eventer_mcp.services.items import add_item, claim_item
 from eventer_mcp.services.shopping import shopping_list
 
-from .helpers import AddGuest, NewUser, Party
+from .helpers import AddGuest, NewEvent, NewUser, Party
 from .test_santa import pairs_of
 
 PEOPLE = ("george", "dana", "alex", "maya")
@@ -49,7 +56,10 @@ def everything_visible_to(session: Session, user: str, event: str) -> dict[str, 
         "shopping_category": outcome(
             lambda: shopping_list(session, user, event, group_by="category")
         ),
-        "santa_status": outcome(lambda: santa.santa_status(session, user, event)),
+        # drawn_at = WHEN the draw happened: public, and naturally differs between draws
+        "santa_status": outcome(
+            lambda: replace(santa.santa_status(session, user, event), drawn_at=None)
+        ),
         # refused changes - their error messages are checked too
         "draw_again": outcome(lambda: santa.santa_draw(session, user, event)),
         "reset_unconfirmed": outcome(
@@ -59,21 +69,8 @@ def everything_visible_to(session: Session, user: str, event: str) -> dict[str, 
     }
 
 
-def failing_opt_outs(session: Session, four: Party) -> dict[str, str]:
-    """Alex and Maya can't leave: with George-Dana excluded, no 3-person circle exists.
-    This error comes from the repair code, which looks at the pairs - so check it."""
-    return {
-        name: outcome(
-            lambda name=name: santa.set_taking_part(session, four[name], four["event"], False)
-        )
-        for name in ("alex", "maya")
-    }
-
-
 def record(session: Session, four: Party) -> dict[str, dict[str, str]]:
-    seen = {name: everything_visible_to(session, four[name], four["event"]) for name in PEOPLE}
-    seen["opt_out_errors"] = failing_opt_outs(session, four)
-    return seen
+    return {name: everything_visible_to(session, four[name], four["event"]) for name in PEOPLE}
 
 
 def test_nobody_but_the_giver_can_learn_a_pair(
@@ -176,3 +173,89 @@ def test_conflict_is_the_error_type_for_not_drawn(session: Session, party: Party
 
     # Assert
     assert shown.startswith(Conflict.__name__)
+
+
+# --- what you learn when YOUR target changes (review 2026-12-01) ------------------------
+
+
+def _different_circle(session: Session, host: str, event: str, avoid: dict[str, str]) -> None:
+    """Reset + draw until the circle differs from `avoid`."""
+    for seed in range(100):
+        santa.santa_reset(session, host, event, confirm=True)
+        santa.santa_draw(session, host, event, rng=random.Random(seed))
+        if pairs_of(session, event) != avoid:
+            return
+    raise AssertionError("couldn't get a different circle")  # pragma: no cover
+
+
+def test_circle_after_an_opt_out_does_not_depend_on_the_old_circle(
+    session: Session, party: Party, new_user: NewUser, add_guest: AddGuest
+) -> None:
+    """Same people + same randomness after Maya leaves -> same new circle, whatever
+    the old circle was. So nobody can learn anything about the old (or new) pairs
+    from how their target changed - and everything anyone sees afterwards is equal."""
+    # Arrange - 5 people, so 4 remain after Maya leaves (several circles possible)
+    for name in ("maya", "eli"):
+        add_guest(party["event"], new_user(name.title()))
+    people = {**party}
+    for name in ("maya", "eli"):
+        people[name] = next(
+            u.user_id
+            for u in list_guests(session, party["george"], party["event"])
+            if u.display_name == name.title()
+        )
+    event, host = people["event"], people["george"]
+    santa.santa_setup(session, host, event)
+    santa.santa_draw(session, host, event, rng=random.Random(1))
+    old_a = pairs_of(session, event)
+    santa.set_taking_part(session, people["maya"], event, False, rng=random.Random(9))
+    new_a = pairs_of(session, event)
+    seen_a = {
+        n: santa.santa_status(session, people[n], event) for n in ("george", "dana", "alex", "eli")
+    }
+
+    # Act - same story, different starting circle
+    santa.santa_reset(session, host, event, confirm=True)
+    santa.set_taking_part(session, people["maya"], event, True)
+    _different_circle(session, host, event, avoid=old_a)
+    santa.set_taking_part(session, people["maya"], event, False, rng=random.Random(9))
+    new_b = pairs_of(session, event)
+    seen_b = {
+        n: santa.santa_status(session, people[n], event) for n in ("george", "dana", "alex", "eli")
+    }
+
+    # Assert - drawn_at differs (a later draw), everything else is identical
+    def without_time(seen: dict[str, santa.SantaStatus]) -> dict[str, object]:
+        return {n: replace(s, drawn_at=None) for n, s in seen.items()}
+
+    assert (new_a, without_time(seen_a)) == (new_b, without_time(seen_b))
+
+
+def test_circle_after_a_removal_does_not_depend_on_the_old_circle(
+    session: Session,
+    new_user: NewUser,
+    new_event: NewEvent,
+    add_guest: AddGuest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two events with the same five people and different circles; the same person
+    is removed from both, with the same randomness -> the same new circle."""
+    # Arrange
+    people = [new_user(n) for n in ("George", "Dana", "Alex", "Maya", "Eli")]
+    events = [new_event(people[0]) for _ in range(2)]
+    for event in events:
+        for guest in people[1:]:
+            add_guest(event, guest)
+        santa.santa_setup(session, people[0], event)
+    santa.santa_draw(session, people[0], events[0], rng=random.Random(1))
+    _different_circle(session, people[0], events[1], avoid=pairs_of(session, events[0]))
+
+    # Act
+    new_circles = []
+    for event in events:
+        monkeypatch.setattr(santa, "_secure_rng", random.Random(9))
+        remove_guest(session, people[0], event, people[3])
+        new_circles.append(pairs_of(session, event))
+
+    # Assert
+    assert new_circles[0] == new_circles[1]

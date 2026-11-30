@@ -29,6 +29,8 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Non-members get "not found", not "forbidden".
 - Secret Santa pairs are never returned except giver → own receiver. Not even to the host. Not in errors.
+  Also not by INFERENCE: a change that alters someone's target must not let them work out another pair
+  (that's why leaving after the draw = fresh circle, never a small repair). Prove it by comparison tests.
 - Errors: raise `DomainError` subclasses in services; tools turn them into actionable `ToolError` messages.
 - Every new service function gets tests (happy path + permission check). Algorithms get hypothesis property tests.
 - Test layout - every test has three blocks, each marked with a comment:

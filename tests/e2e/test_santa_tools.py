@@ -121,6 +121,84 @@ async def test_reset_needs_confirm(app: Harness) -> None:
     assert reset["drawn"] is False
 
 
+async def test_opting_out_after_the_draw_tells_everyone_to_check_again(app: Harness) -> None:
+    # Arrange
+    event_id = await _party(app)
+    await app.ok("santa_setup", "George", event_id=event_id)
+    await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Act
+    out = await app.ok("set_santa_participation", "Maya", event_id=event_id, take_part=False)
+
+    # Assert
+    assert (out["drawn"], out["participants"], "fresh Secret Santa circle" in out["summary"]) == (
+        True,
+        3,
+        True,
+    )
+
+
+async def test_removal_after_the_draw_tells_the_host_it_was_redrawn(app: Harness) -> None:
+    # Arrange
+    event_id = await _party(app)
+    await app.ok("santa_setup", "George", event_id=event_id)
+    await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Act
+    removed = await app.ok("remove_guest", "George", event_id=event_id, user_id=app.ids["Maya"])
+
+    # Assert
+    assert "check my_santa_target again" in removed["summary"]
+
+
+async def test_opting_out_without_a_possible_circle_says_the_draw_was_cleared(
+    app: Harness,
+) -> None:
+    # Arrange - George/Dana excluded: without Alex no circle is possible
+    event_id = await _party(app)
+    await app.ok(
+        "santa_setup",
+        "George",
+        event_id=event_id,
+        exclusions=[[app.ids["George"], app.ids["Dana"]]],
+    )
+    await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Act
+    out = await app.ok("set_santa_participation", "Alex", event_id=event_id, take_part=False)
+
+    # Assert
+    assert (out["drawn"], "draw was cleared" in out["summary"]) == (False, True)
+
+
+async def test_host_is_warned_when_the_group_is_easy_to_guess(app: Harness) -> None:
+    # Arrange - 4 people, a couple excluded: only 2 circles possible
+    event_id = await _party(app)
+    await app.ok(
+        "santa_setup", "George", event_id=event_id, exclusions=[[app.ids["Alex"], app.ids["Maya"]]]
+    )
+
+    # Act
+    drawn = await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Assert
+    assert (drawn["easy_to_guess"], "Heads-up" in drawn["summary"]) == (True, True)
+
+
+async def test_opting_back_in_after_the_draw_says_next_draw(app: Harness) -> None:
+    # Arrange
+    event_id = await _party(app)
+    await app.ok("santa_setup", "George", event_id=event_id)
+    await app.ok("set_santa_participation", "Maya", event_id=event_id, take_part=False)
+    await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Act
+    back = await app.ok("set_santa_participation", "Maya", event_id=event_id, take_part=True)
+
+    # Assert
+    assert (back["i_am_waiting"], "in from the next draw" in back["summary"]) == (True, True)
+
+
 async def test_removal_that_clears_the_draw_tells_the_host(app: Harness) -> None:
     # Arrange - George and Dana excluded: without Alex, no circle is possible
     event_id = await _party(app)
@@ -143,8 +221,11 @@ async def test_removal_that_clears_the_draw_tells_the_host(app: Harness) -> None
 
 
 def _seen(result: CallToolResult) -> Any:
-    """What the person sees: the structured result, or the error text."""
-    return ("error", error_text(result)) if result.is_error else result.structured_content
+    """What the person sees: the structured result, or the error text.
+    drawn_at (WHEN the draw happened) is public and naturally differs between draws."""
+    if result.is_error:
+        return ("error", error_text(result))
+    return {k: v for k, v in (result.structured_content or {}).items() if k != "drawn_at"}
 
 
 READS: dict[str, dict[str, Any]] = {  # tool -> extra arguments (event_id added below)
@@ -178,11 +259,6 @@ async def _record(app: Harness, event_id: str) -> dict[str, Any]:
         seen[f"{person}:opt_in"] = _seen(
             await app.call("set_santa_participation", person, event_id=event_id, take_part=True)
         )
-    for person in ("Alex", "Maya"):  # can't leave: no 3-person circle without G-D
-        result = await app.call(
-            "set_santa_participation", person, event_id=event_id, take_part=False
-        )
-        seen[f"{person}:opt_out"] = _seen(result)
     return seen
 
 
@@ -200,7 +276,7 @@ async def test_privacy_no_tool_reveals_anyone_elses_pair(app: Harness) -> None:
     )
     for name in PEOPLE:
         await app.ok("set_santa_wishlist", name, event_id=event_id, wishlist=f"{name}'s wishes")
-    drawn_a = await app.ok("santa_draw", "George", event_id=event_id)
+    drawn_a = _seen(await app.call("santa_draw", "George", event_id=event_id))
     circle_a = _pairs(app, event_id)
     seen_a = await _record(app, event_id)
     targets_a = {p: await app.ok("my_santa_target", p, event_id=event_id) for p in PEOPLE}
@@ -208,7 +284,7 @@ async def test_privacy_no_tool_reveals_anyone_elses_pair(app: Harness) -> None:
     # Act - redraw until the circle is the other one (each draw: 50/50)
     for _ in range(60):
         await app.ok("santa_reset", "George", event_id=event_id, confirm=True)
-        drawn_b = await app.ok("santa_draw", "George", event_id=event_id)
+        drawn_b = _seen(await app.call("santa_draw", "George", event_id=event_id))
         if _pairs(app, event_id) != circle_a:
             break
     circle_b = _pairs(app, event_id)

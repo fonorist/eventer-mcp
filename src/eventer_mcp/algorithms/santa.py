@@ -1,41 +1,101 @@
-"""Secret Santa: draw ONE circle of givers, and repair it when people leave or join.
+"""Secret Santa: draw ONE circle of givers.
 
-Pure functions: no database, no I/O. `rng` is passed in, so tests (and the service,
-if it wants) get repeatable results from a seed.
+Pure function: no database, no I/O. `rng` is passed in, so tests get repeatable
+results from a seed.
 
 Rules (decided with George, see the brief):
 - One big circle A -> B -> C -> ... -> A: nobody simply swaps gifts with one person
   (except when there are only two participants).
 - Nobody gives to themselves; excluded pairs (e.g. couples) never give to each other,
   in either direction.
-- After the draw, changes REPAIR the circle so as few people as possible get a new
-  target: leaving -> only the leaver's giver (else ~3 people); joining -> one giver.
+- After the draw, when someone leaves, the service draws a FRESH circle for everyone
+  left (decided 2026-12-01). Small "repairs" were dropped: whoever's target changed
+  could work out someone else's pair from what they knew before.
+- Small groups (decided 2026-12-01): one circle is kept even when so few circles are
+  possible that people can work out the whole circle from their own target (3 people
+  always; 4 with a couple excluded). The draw happens, and `easy_to_guess` lets the
+  service warn the host.
 """
 
 import random
-from collections.abc import Collection, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterator
+from itertools import permutations
 
 Pairs = dict[str, str]  # giver -> receiver
 Exclusions = Collection[frozenset[str]]  # unordered pairs that must not be matched
 
-# Upper bound on search steps: impossible inputs fail fast instead of hanging.
+# Upper bound on search steps over all attempts: impossible inputs fail fast instead
+# of hanging. Split across ATTEMPTS fresh random starts.
 SEARCH_BUDGET = 200_000
+ATTEMPTS = 5
 
 
 class NoValidAssignment(Exception):
-    """No circle (or repair) satisfies the rules. The message is safe to show the host."""
+    """No circle satisfies the rules. The message is safe to show to anyone."""
 
 
 def _allowed(giver: str, receiver: str, exclusions: Exclusions) -> bool:
     return giver != receiver and frozenset({giver, receiver}) not in exclusions
 
 
+_IMPOSSIBLE = "impossible"  # the whole search space was explored: no circle exists
+_OUT_OF_STEPS = "out_of_steps"  # gave up this attempt; a circle may still exist
+
+
+def _search(
+    people: list[str],
+    allowed: dict[str, list[str]],
+    exclusions: Exclusions,
+    rng: random.Random,
+    budget: int,
+) -> list[str] | str:
+    """One attempt: depth-first search for a cycle through everyone ("Hamiltonian
+    cycle"), with a LOOP and an explicit stack instead of recursion - so a big event
+    can't hit Python's recursion limit.
+
+    Invariant: options[i] holds the not-yet-tried candidates to follow path[i].
+    Returns the circle as a path, or _IMPOSSIBLE / _OUT_OF_STEPS.
+    """
+    n = len(people)
+    start = rng.choice(people)  # every circle passes through `start`, so this is exhaustive
+
+    def shuffled_options(person: str) -> Iterator[str]:
+        options = [q for q in allowed[person] if q not in used]
+        rng.shuffle(options)
+        return iter(options)
+
+    path = [start]
+    used = {start}
+    options = [shuffled_options(start)]
+    steps = 0
+    while options:
+        steps += 1
+        if steps > budget:
+            return _OUT_OF_STEPS
+        nxt = next(options[-1], None)
+        if nxt is None:  # every option after path[-1] failed: step back
+            options.pop()
+            used.discard(path.pop())
+            continue
+        # (nxt can't be in `used`: options were listed when path[-1] was added, and
+        #  anyone added after that has been stepped back out of the path by now.)
+        if len(path) + 1 == n:  # nxt is the last person: does the circle close?
+            if _allowed(nxt, start, exclusions):
+                return [*path, nxt]
+            continue
+        path.append(nxt)
+        used.add(nxt)
+        options.append(shuffled_options(nxt))
+    return _IMPOSSIBLE
+
+
 def draw_circle(participants: Collection[str], exclusions: Exclusions, rng: random.Random) -> Pairs:
     """A random single circle over all participants that respects the exclusions.
 
-    Search: random-order depth-first search for a cycle through everyone (a
-    "Hamiltonian cycle"). Quick checks first refuse obviously impossible inputs; the
-    step budget stops pathological ones. Typical party sizes finish instantly.
+    Quick checks first refuse obviously impossible inputs. Then up to ATTEMPTS
+    searches from fresh random starts share SEARCH_BUDGET steps; typical party sizes
+    finish instantly on the first try.
     """
     people = list(participants)
     if len(set(people)) != len(people):
@@ -51,97 +111,40 @@ def draw_circle(participants: Collection[str], exclusions: Exclusions, rng: rand
             "Can't make the circle: someone has too many exclusions. Remove an exclusion."
         )
 
-    order = people[:]
-    rng.shuffle(order)
-    start = order[0]
-    path = [start]
-    used = {start}
-    steps = 0
-
-    def extend() -> bool:
-        nonlocal steps
-        steps += 1
-        if steps > SEARCH_BUDGET:
-            raise NoValidAssignment("Couldn't find a circle with these exclusions. Remove one.")
-        if len(path) == n:
-            return _allowed(path[-1], start, exclusions)  # close the circle
-        candidates = [q for q in allowed[path[-1]] if q not in used]
-        rng.shuffle(candidates)
-        for q in candidates:
-            path.append(q)
-            used.add(q)
-            if extend():
-                return True
-            path.pop()
-            used.discard(q)
-        return False
-
-    if not extend():
-        raise NoValidAssignment("No circle is possible with these exclusions. Remove one.")
-    return {path[i]: path[(i + 1) % n] for i in range(n)}
+    for _ in range(ATTEMPTS):
+        found = _search(people, allowed, exclusions, rng, max(1, SEARCH_BUDGET // ATTEMPTS))
+        if found == _IMPOSSIBLE:
+            raise NoValidAssignment("No circle is possible with these exclusions. Remove one.")
+        if isinstance(found, list):
+            return {found[i]: found[(i + 1) % n] for i in range(n)}
+    raise NoValidAssignment(
+        "Couldn't find a circle with these exclusions (tried several times). "
+        "Try again, or remove an exclusion."
+    )
 
 
-def remove_from_circle(
-    pairs: Mapping[str, str], leaving: str, exclusions: Exclusions, rng: random.Random
-) -> Pairs:
-    """`leaving` drops out. Close the gap so as few targets as possible change.
+# Groups up to this size are checked exactly by listing every circle (6! = 720 at most);
+# bigger groups always have plenty of circles unless heavily excluded (not checked).
+GUESS_CHECK_MAX = 7
 
-    Before: G -> L -> R. Best case: G -> R (only G changes).
-    If G -> R is excluded: move one other person Z next to the gap instead:
-        ... A -> Z -> B ...   becomes   ... A -> B ... G -> Z -> R
-    (A, G and Z change: 3 people). Otherwise NoValidAssignment: the host must redraw.
+
+def easy_to_guess(participants: Collection[str], exclusions: Exclusions) -> bool:
+    """True if someone could work out the WHOLE circle from their own target alone:
+    some "giver -> receiver" step appears in exactly one possible circle.
+
+    Depends only on who takes part and the exclusions - never on an actual draw - so
+    it's safe to tell everyone. Examples: 2-3 people -> True; 4 people -> False;
+    4 people with one couple excluded -> True (only 2 circles: A-B-C-D and reverse).
     """
-    if leaving not in pairs:
-        raise ValueError(f"{leaving} is not in the circle")
-    giver = next(g for g, r in pairs.items() if r == leaving)
-    receiver = pairs[leaving]
-    remaining = {g: r for g, r in pairs.items() if g != leaving}
-    if len(remaining) < 2:
-        raise NoValidAssignment("Secret Santa needs at least 2 participants.")
-
-    if _allowed(giver, receiver, exclusions):
-        remaining[giver] = receiver
-        return remaining
-
-    # Walk the rest of the circle as a path: receiver -> ... -> giver.
-    path = [receiver]
-    while path[-1] != giver:
-        path.append(remaining[path[-1]])
-    movable = path[1:-1]  # anyone strictly inside the path
-    rng.shuffle(movable)
-    predecessor = {path[i + 1]: path[i] for i in range(len(path) - 1)}
-    for z in movable:
-        a, b = predecessor[z], remaining[z]
-        if (
-            _allowed(a, b, exclusions)
-            and _allowed(giver, z, exclusions)
-            and _allowed(z, receiver, exclusions)
-        ):
-            repaired = dict(remaining)
-            repaired[a] = b
-            repaired[giver] = z
-            repaired[z] = receiver
-            return repaired
-    raise NoValidAssignment(
-        "Can't close the circle without breaking an exclusion; the host needs to redraw."
-    )
-
-
-def insert_into_circle(
-    pairs: Mapping[str, str], joining: str, exclusions: Exclusions, rng: random.Random
-) -> Pairs:
-    """`joining` enters the circle between some X -> Y: X -> joining -> Y.
-    Only X's target changes. Tries the possible spots in random order."""
-    if joining in pairs:
-        raise ValueError(f"{joining} is already in the circle")
-    spots = list(pairs.items())
-    rng.shuffle(spots)
-    for x, y in spots:
-        if _allowed(x, joining, exclusions) and _allowed(joining, y, exclusions):
-            extended = dict(pairs)
-            extended[x] = joining
-            extended[joining] = y
-            return extended
-    raise NoValidAssignment(
-        "There's no place in the circle that respects the exclusions; the host needs to redraw."
-    )
+    people = sorted(participants)
+    n = len(people)
+    if n < 2 or n > GUESS_CHECK_MAX:
+        return False
+    start, rest = people[0], people[1:]
+    steps_seen: Counter[tuple[str, str]] = Counter()
+    for order in permutations(rest):
+        circle = [start, *order]
+        steps = [(circle[i], circle[(i + 1) % n]) for i in range(n)]
+        if all(_allowed(g, r, exclusions) for g, r in steps):
+            steps_seen.update(steps)
+    return any(count == 1 for count in steps_seen.values())

@@ -26,7 +26,10 @@ def register(mcp: MCPServer) -> None:
         event_id: EventId,
         budget: Annotated[
             str | float | None,
-            Field(description="Suggested amount per gift, e.g. '100'. Omit to keep as is."),
+            Field(
+                description="Suggested amount per gift, e.g. '100'. '' removes it; "
+                "omit to keep as is."
+            ),
         ] = None,
         exclusions: Annotated[
             list[list[str]] | None,
@@ -40,8 +43,8 @@ def register(mcp: MCPServer) -> None:
         """Turn on Secret Santa for an event, or change its budget/exclusions. Host only.
 
         Secret Santa is optional: nothing happens until this is called. Everyone in the
-        event takes part by default; each person can opt out. Exclusions can't change
-        after the draw (santa_reset first). Next step: santa_draw.
+        event takes part unless they opt out. Exclusions can't change after the draw
+        (santa_reset first). Next step: santa_draw.
         """
 
         def action(session: Session, actor_id: str) -> schemas.SantaStatusResult:
@@ -65,19 +68,34 @@ def register(mcp: MCPServer) -> None:
             )
         )
 
-    @mcp.tool(title="Take part in Secret Santa", annotations=UPDATES_MINE)
+    # OVERWRITES (destructive): after the draw, opting out redraws everyone's targets.
+    @mcp.tool(title="Take part in Secret Santa", annotations=OVERWRITES)
     def set_santa_participation(
         event_id: EventId,
         take_part: Annotated[bool, Field(description="false = opt out, true = opt back in")],
     ) -> schemas.SantaStatusResult:
         """Opt yourself out of (or back into) the event's Secret Santa.
 
-        After the draw this changes as few targets as possible (usually one person's).
+        Before the draw: just changes whether you'll be drawn. After the draw: opting
+        out gives everyone else a fresh circle (they should check my_santa_target
+        again); opting back in isn't possible until the host resets and draws again.
+        Confirm with the user before opting out after the draw.
         """
 
         def action(session: Session, actor_id: str) -> schemas.SantaStatusResult:
             status = santa.set_taking_part(session, actor_id, event_id, take_part)
-            return schemas.santa_status_result(status, "Done.")
+            done = "Done."
+            if status.redraw == "redrawn":
+                done = (
+                    "You're out. Everyone else got a fresh Secret Santa circle - they should"
+                    " check my_santa_target again."
+                )
+            elif status.redraw == "cleared":
+                done = (
+                    "You're out. A new circle isn't possible with the current exclusions, so"
+                    " the draw was cleared - the host needs to fix that and draw again."
+                )
+            return schemas.santa_status_result(status, done)
 
         return run_tool(action)
 

@@ -11,7 +11,6 @@ from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
 from eventer_mcp.services._perms import get_membership, require_host
 from eventer_mcp.services._validate import clean_optional_text
-from eventer_mcp.services.santa import on_member_joined
 
 DEFAULT_EXPIRY_DAYS = 30
 MAX_EXPIRY_DAYS = 365
@@ -156,7 +155,6 @@ def join_event(
     )
     session.add(membership)
     session.flush()
-    on_member_joined(session, event.id, actor_id)  # Santa: in by default (if Santa is on)
     return JoinOutcome(event=event, membership=membership, already_member=False)
 
 

@@ -173,7 +173,7 @@ async def test_tool_hints_match_what_the_tools_do(app: Harness) -> None:
         "shopping_list": (True, False, False),
         "santa_setup": (False, True, True),  # replaces exclusions
         "santa_status": (True, False, False),
-        "set_santa_participation": (False, False, True),
+        "set_santa_participation": (False, True, True),  # may redraw others
         "set_santa_wishlist": (False, False, True),
         "santa_draw": (False, False, False),  # works once
         "santa_reset": (False, True, True),

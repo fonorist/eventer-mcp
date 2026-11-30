@@ -250,8 +250,9 @@ class SantaConfig(SQLModel, table=True):
 
 
 class SantaParticipant(SQLModel, table=True):
-    """A member's Santa entry. Everyone is in by default (active); they can opt out.
-    The row (and wishlist) is kept when someone opts out, so opting back in is easy."""
+    """OPTIONAL row per member: only exists once they opt out or write a wishlist.
+    No row = taking part, no wishlist. "Taking part" is computed as members minus
+    opt-outs, so there's no second list of people to keep in step with Membership."""
 
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     user_id: str = Field(foreign_key="user.id", primary_key=True)
@@ -276,7 +277,10 @@ class SantaPair(SQLModel, table=True):
     """giver -> receiver. SECRET: only ever returned to the giver, about their own
     receiver. Never to the receiver, other members, or the host."""
 
-    __table_args__ = (Index("one_giver_per_receiver", "event_id", "receiver_id", unique=True),)
+    __table_args__ = (
+        Index("one_giver_per_receiver", "event_id", "receiver_id", unique=True),
+        CheckConstraint("giver_id <> receiver_id", name="santa_no_self_gift"),
+    )
 
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     giver_id: str = Field(foreign_key="user.id", primary_key=True)

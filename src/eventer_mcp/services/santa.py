@@ -2,10 +2,20 @@
 
 Rules (decided with George - see the brief):
 - OPTIONAL: nothing exists until the host runs santa_setup.
-- Everyone in the event takes part by default; each person can opt out / back in.
+- Everyone in the event takes part unless they opt out. Only opt-outs (and wishlists)
+  are stored: "taking part" = members minus opt-outs, so there is no second list of
+  people to keep in step with the members.
 - The draw is one big circle; exclusions (e.g. couples) are respected both ways.
-- After the draw, changes REPAIR the circle instead of redrawing (algorithms/santa.py):
-  leaving -> only the leaver's giver gets a new target (or ~3 people); joining -> one.
+- After the draw (decided 2026-12-01):
+  * someone leaving (opt out / removed) -> a FRESH circle for everyone taking part.
+    A fresh circle depends only on who takes part, never on the old pairs, so nobody
+    can work anything out from how their target changed. If no circle is possible,
+    the draw is cleared and the host fixes exclusions and draws again.
+  * someone joining (or opting back in) -> waits for the NEXT draw: a host reset +
+    draw, or a fresh circle drawn because someone left (that includes them).
+- Small groups: if people could work out the whole circle from their own target
+  (3 people; 4 with a couple excluded), the draw still happens; status says so
+  (`easy_to_guess`) and the host is warned.
 - Wishlists are optional and visible ONLY to that person's Santa.
 
 PRIVACY - the one rule that is never cut: a pair (giver -> receiver) is returned only
@@ -18,17 +28,13 @@ Every change takes the Santa lock first (UPDATE santa_config.updated_at), then r
 
 import random
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
-from sqlalchemy import delete, or_, update
+from sqlalchemy import delete, inspect, or_, update
 from sqlmodel import Session, col, select
 
-from eventer_mcp.algorithms.santa import (
-    NoValidAssignment,
-    Pairs,
-    draw_circle,
-    insert_into_circle,
-    remove_from_circle,
-)
+from eventer_mcp.algorithms.santa import NoValidAssignment, Pairs, draw_circle, easy_to_guess
 from eventer_mcp.errors import Conflict, InvalidInput
 from eventer_mcp.models import (
     WISHLIST_MAX,
@@ -47,8 +53,13 @@ from eventer_mcp.services._validate import clean_optional_text
 
 NOT_SET_UP = "Secret Santa isn't set up for this event. The host can start it with santa_setup."
 
-# Unpredictable draws in production (OS randomness). Tests pass their own seeded rng.
-_secure_rng = random.SystemRandom()
+# Unpredictable draws in production (OS randomness). Tests pass a seeded rng, or
+# monkeypatch this for draws they can't pass one to (e.g. after remove_guest).
+_secure_rng: random.Random = random.SystemRandom()
+
+# What a change after the draw did to the circle. Depends only on who takes part and
+# the exclusions - never on the pairs - so it's safe to tell everyone.
+Redraw = Literal["redrawn", "cleared"]
 
 
 @dataclass(frozen=True)
@@ -57,11 +68,16 @@ class SantaStatus:
 
     set_up: bool
     drawn: bool
-    participants: int
-    i_take_part: bool
+    drawn_at: datetime | None  # changes when a fresh circle is drawn
+    participants: int  # in the current round if drawn, else who'd be drawn now
+    i_take_part: bool  # in the current round if drawn, else not opted out
+    waiting: int  # taking part but not in the current round (joined / opted in later)
+    i_am_waiting: bool  # I'm one of them: in from the next draw
+    easy_to_guess: bool  # small group: people can work out the circle from their target
     budget_minor: int | None
     currency: str
     my_wishlist: str | None  # the caller's own wishlist (never anyone else's)
+    redraw: Redraw | None = None  # set when THIS call redrew or cleared the circle
 
 
 @dataclass(frozen=True)
@@ -116,22 +132,33 @@ def _exclusions(session: Session, event_id: str) -> set[frozenset[str]]:
     return {frozenset({e.user_a, e.user_b}) for e in rows}
 
 
-def _participant(session: Session, event_id: str, user_id: str) -> SantaParticipant | None:
-    return session.get(SantaParticipant, {"event_id": event_id, "user_id": user_id})
+def _entry(session: Session, event_id: str, user_id: str) -> SantaParticipant:
+    """The person's opt-out/wishlist row; a missing row means 'taking part, no wishlist'."""
+    found = session.get(SantaParticipant, {"event_id": event_id, "user_id": user_id})
+    return found or SantaParticipant(event_id=event_id, user_id=user_id)
 
 
-def _active_ids(session: Session, event_id: str) -> list[str]:
-    rows = session.exec(
-        select(SantaParticipant.user_id)
-        .where(SantaParticipant.event_id == event_id, col(SantaParticipant.active).is_(True))
-        .order_by(col(SantaParticipant.user_id))  # sorted: same seed -> same draw
-    ).all()
-    return list(rows)
+def _store(session: Session, entry: SantaParticipant) -> None:
+    """Save the row only while it says something (opted out or has a wishlist);
+    otherwise remove it - no row = taking part, no wishlist."""
+    if not entry.active or entry.wishlist is not None:
+        session.add(entry)
+    elif inspect(entry).persistent:
+        session.delete(entry)
+    session.flush()
 
 
-def _member_ids(session: Session, event_id: str) -> set[str]:
-    rows = session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
-    return set(rows)
+def _taking_part(session: Session, event_id: str, *, leaving: str | None = None) -> list[str]:
+    """Members minus opt-outs (minus `leaving`), sorted: same seed -> same draw."""
+    members = session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
+    opted_out = set(
+        session.exec(
+            select(SantaParticipant.user_id).where(
+                SantaParticipant.event_id == event_id, col(SantaParticipant.active).is_(False)
+            )
+        ).all()
+    )
+    return sorted(m for m in members if m not in opted_out and m != leaving)
 
 
 def _currency(session: Session, event_id: str) -> str:
@@ -141,10 +168,34 @@ def _currency(session: Session, event_id: str) -> str:
     return event.currency
 
 
+def _draw(session: Session, config: SantaConfig, people: list[str], rng: random.Random) -> None:
+    """Draw a fresh circle over `people` and save it (raises NoValidAssignment)."""
+    pairs = draw_circle(people, _exclusions(session, config.event_id), rng)
+    _save_pairs(session, config.event_id, pairs)
+    config.drawn_at = utcnow()
+    session.add(config)
+    session.flush()
+
+
+def _redraw(session: Session, config: SantaConfig, people: list[str], rng: random.Random) -> Redraw:
+    """After someone left: fresh circle, or clear the draw if none is possible."""
+    try:
+        _draw(session, config, people, rng)
+    except NoValidAssignment:
+        _save_pairs(session, config.event_id, {})
+        config.drawn_at = None
+        session.add(config)
+        session.flush()
+        return "cleared"
+    return "redrawn"
+
+
 def _parse_exclusions(
     session: Session, event_id: str, exclusions: list[list[str]]
 ) -> set[tuple[str, str]]:
-    members = _member_ids(session, event_id)
+    members = set(
+        session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
+    )
     parsed: set[tuple[str, str]] = set()
     for pair in exclusions:
         if len(pair) != 2 or pair[0] == pair[1]:
@@ -174,10 +225,10 @@ def santa_setup(
 ) -> SantaStatus:
     """Turn Secret Santa on for the event, or change its settings (host only).
 
-    First time: every current member takes part (they can opt out).
-    budget: suggested amount per gift, in the event's currency; None = leave as is.
-    exclusions: pairs of user ids who mustn't draw each other; a list REPLACES the
-    current ones. Exclusions can't change after the draw (reset first).
+    Everyone in the event takes part unless they opt out.
+    budget: suggested amount per gift, in the event's currency; None = leave as is,
+    "" = no budget. exclusions: pairs of user ids who mustn't draw each other; a list
+    REPLACES the current ones. Exclusions can't change after the draw (reset first).
     """
     require_host(session, event_id, actor_id)
     config = session.get(SantaConfig, event_id)
@@ -185,11 +236,11 @@ def santa_setup(
         config = SantaConfig(event_id=event_id)
         session.add(config)
         session.flush()
-        for user_id in sorted(_member_ids(session, event_id)):
-            session.add(SantaParticipant(event_id=event_id, user_id=user_id))
     _lock(session, config)
 
-    if budget is not None:
+    if budget == "":
+        config.budget_minor = None
+    elif budget is not None:
         config.budget_minor = parse_amount(budget, allow_zero=True)
     if exclusions is not None:
         if config.drawn_at is not None:
@@ -207,22 +258,42 @@ def santa_setup(
     return santa_status(session, actor_id, event_id)
 
 
-def santa_status(session: Session, actor_id: str, event_id: str) -> SantaStatus:
-    """Is Santa on, has the draw happened, how many take part, am I in. Never pairs."""
+def santa_status(
+    session: Session, actor_id: str, event_id: str, *, redraw: Redraw | None = None
+) -> SantaStatus:
+    """Is Santa on, has the draw happened, how many take part, am I in. Never pairs.
+
+    (Counting the current round reads the pairs, but only their NUMBER and whether the
+    caller is a giver - both things the caller may know.)
+    """
     require_member(session, event_id, actor_id)
     currency = _currency(session, event_id)
     config = session.get(SantaConfig, event_id)
     if config is None:
-        return SantaStatus(False, False, 0, False, None, currency, None)
-    me = _participant(session, event_id, actor_id)
+        return SantaStatus(False, False, None, 0, False, 0, False, False, None, currency, None)
+    me = _entry(session, event_id, actor_id)
+    taking_part = _taking_part(session, event_id)
+    if config.drawn_at is not None:
+        in_round = set(_pairs(session, event_id))
+        participants, i_take_part = len(in_round), actor_id in in_round
+        waiting = [p for p in taking_part if p not in in_round]
+        guessable = easy_to_guess(in_round, _exclusions(session, event_id))
+    else:
+        participants, i_take_part, waiting = len(taking_part), me.active, []
+        guessable = easy_to_guess(taking_part, _exclusions(session, event_id))
     return SantaStatus(
         set_up=True,
         drawn=config.drawn_at is not None,
-        participants=len(_active_ids(session, event_id)),
-        i_take_part=bool(me and me.active),
+        drawn_at=config.drawn_at,
+        participants=participants,
+        i_take_part=i_take_part,
+        waiting=len(waiting),
+        i_am_waiting=actor_id in waiting,
+        easy_to_guess=guessable,
         budget_minor=config.budget_minor,
         currency=currency,
-        my_wishlist=me.wishlist if me else None,
+        my_wishlist=me.wishlist,
+        redraw=redraw,
     )
 
 
@@ -236,46 +307,34 @@ def set_taking_part(
 ) -> SantaStatus:
     """Opt out of (or back into) Secret Santa. Repeating is harmless.
 
-    After the draw the circle is repaired (only one or a few targets change). If no
-    repair respects the exclusions, the change is refused and the host must redraw.
+    Before the draw: just changes whether you'll be drawn.
+    After the draw: opting out always works and, if you were in the round, gives
+    everyone taking part a fresh circle (or clears the draw if none is possible).
+    Opting back in is saved and you're in from the NEXT draw (status: i_am_waiting).
     """
     require_member(session, event_id, actor_id)
     config = _require_config(session, event_id)
     _lock(session, config)
-    me = _participant(session, event_id, actor_id)
-    if me is None:  # pragma: no cover - setup/join always create the row
-        me = SantaParticipant(event_id=event_id, user_id=actor_id, active=False)
-    if me.active == take_part:
-        return santa_status(session, actor_id, event_id)
-
-    if config.drawn_at is not None:
-        pairs = _pairs(session, event_id)
-        exclusions = _exclusions(session, event_id)
-        try:
-            if take_part:
-                repaired = insert_into_circle(pairs, actor_id, exclusions, rng or _secure_rng)
-            else:
-                repaired = remove_from_circle(pairs, actor_id, exclusions, rng or _secure_rng)
-        except NoValidAssignment as error:
-            raise Conflict(f"{error} Ask the host.") from None
-        _save_pairs(session, event_id, repaired)
-
+    me = _entry(session, event_id, actor_id)
+    was_in_round = config.drawn_at is not None and actor_id in _pairs(session, event_id)
     me.active = take_part
-    session.add(me)
-    session.flush()
-    return santa_status(session, actor_id, event_id)
+    _store(session, me)
+
+    redraw: Redraw | None = None
+    if was_in_round and not take_part:
+        redraw = _redraw(session, config, _taking_part(session, event_id), rng or _secure_rng)
+    return santa_status(session, actor_id, event_id, redraw=redraw)
 
 
 def set_wishlist(session: Session, actor_id: str, event_id: str, text: str | None) -> SantaStatus:
-    """Set or clear ("" / None) MY wishlist. Optional; only my Santa will ever see it."""
+    """Set or clear ("" / None) MY wishlist. Optional; only my Santa will ever see it.
+    Doesn't change whether I take part."""
     require_member(session, event_id, actor_id)
-    _require_config(session, event_id)
-    me = _participant(session, event_id, actor_id)
-    if me is None:  # pragma: no cover - setup/join always create the row
-        me = SantaParticipant(event_id=event_id, user_id=actor_id, active=False)
+    config = _require_config(session, event_id)
+    _lock(session, config)
+    me = _entry(session, event_id, actor_id)
     me.wishlist = clean_optional_text(text, "Wishlist", WISHLIST_MAX)
-    session.add(me)
-    session.flush()
+    _store(session, me)
     return santa_status(session, actor_id, event_id)
 
 
@@ -291,15 +350,9 @@ def santa_draw(
             "The draw already happened. To draw again, use santa_reset with confirm=true."
         )
     try:
-        pairs = draw_circle(
-            _active_ids(session, event_id), _exclusions(session, event_id), rng or _secure_rng
-        )
+        _draw(session, config, _taking_part(session, event_id), rng or _secure_rng)
     except NoValidAssignment as error:
         raise Conflict(str(error)) from None
-    _save_pairs(session, event_id, pairs)
-    config.drawn_at = utcnow()
-    session.add(config)
-    session.flush()
     return santa_status(session, actor_id, event_id)
 
 
@@ -327,81 +380,48 @@ def my_santa_target(session: Session, actor_id: str, event_id: str) -> SantaTarg
         raise Conflict("The Secret Santa draw hasn't happened yet.")
     pair = session.get(SantaPair, {"event_id": event_id, "giver_id": actor_id})
     if pair is None:
-        raise Conflict("You're not taking part in this Secret Santa.")
+        if not _entry(session, event_id, actor_id).active:
+            raise Conflict("You're not taking part in this Secret Santa.")
+        raise Conflict(
+            "You're not in this round (you joined or opted in after the draw). You'll be in "
+            "the next draw - when the host resets and draws again, or when a fresh circle is "
+            "drawn because someone left."
+        )
     receiver = session.get(User, pair.receiver_id)
-    entry = _participant(session, event_id, pair.receiver_id)
     return SantaTarget(
         receiver_id=pair.receiver_id,
         receiver_name=receiver.display_name if receiver else pair.receiver_id,
-        wishlist=entry.wishlist if entry else None,
+        wishlist=_entry(session, event_id, pair.receiver_id).wishlist,
         budget_minor=config.budget_minor,
         currency=_currency(session, event_id),
     )
 
 
-# --- hooks: membership changes ------------------------------------------------------
+# --- hook: a member is removed ---------------------------------------------------------
 
 
-def on_member_joined(session: Session, event_id: str, user_id: str) -> bool:
-    """A new member joined. If Santa is on, they take part (decided: in by default).
-    After the draw they're slotted into the circle. Returns False if that wasn't
-    possible (exclusions): then they're simply not in this round."""
+def on_member_removed(session: Session, event_id: str, user_id: str) -> Redraw | None:
+    """Called by remove_guest BEFORE the membership row is deleted.
+
+    Forgets the person's Santa data (opt-out/wishlist row, exclusions). If they were in
+    the current round, everyone else taking part gets a fresh circle (or the draw is
+    cleared if none is possible). Returns what happened to the circle, if anything.
+    """
     config = session.get(SantaConfig, event_id)
     if config is None:
-        return True
+        return None
     _lock(session, config)
-    me = _participant(session, event_id, user_id) or SantaParticipant(
-        event_id=event_id, user_id=user_id
-    )
-    me.active = True
-    if config.drawn_at is not None:
-        pairs = _pairs(session, event_id)
-        try:
-            repaired = insert_into_circle(
-                pairs, user_id, _exclusions(session, event_id), _secure_rng
-            )
-        except NoValidAssignment:  # pragma: no cover - a newcomer has no exclusions yet, so a slot
-            # always exists today; kept so future rules (e.g. auto-exclusions) can't break joining
-            me.active = False
-            session.add(me)
-            session.flush()
-            return False
-        _save_pairs(session, event_id, repaired)
-    session.add(me)
-    session.flush()
-    return True
-
-
-def on_member_removed(session: Session, event_id: str, user_id: str) -> bool:
-    """A member was removed. Repair the circle around them and forget their Santa data.
-    Returns False if no repair was possible: the draw is cleared and the host must
-    redraw (nobody is left with a target who's gone)."""
-    config = session.get(SantaConfig, event_id)
-    if config is None:
-        return True
-    _lock(session, config)
-    repaired_ok = True
-    pairs = _pairs(session, event_id)
-    if config.drawn_at is not None and user_id in pairs:
-        try:
-            _save_pairs(
-                session,
-                event_id,
-                remove_from_circle(pairs, user_id, _exclusions(session, event_id), _secure_rng),
-            )
-        except NoValidAssignment:
-            _save_pairs(session, event_id, {})
-            config.drawn_at = None
-            session.add(config)
-            repaired_ok = False
+    in_round = config.drawn_at is not None and user_id in _pairs(session, event_id)
     session.connection().execute(
         delete(SantaExclusion).where(
             col(SantaExclusion.event_id) == event_id,
             or_(col(SantaExclusion.user_a) == user_id, col(SantaExclusion.user_b) == user_id),
         )
     )
-    me = _participant(session, event_id, user_id)
-    if me is not None:
-        session.delete(me)
+    entry = session.get(SantaParticipant, {"event_id": event_id, "user_id": user_id})
+    if entry is not None:
+        session.delete(entry)
     session.flush()
-    return repaired_ok
+    if not in_round:
+        return None
+    return _redraw(session, config, _taking_part(session, event_id, leaving=user_id), _secure_rng)
