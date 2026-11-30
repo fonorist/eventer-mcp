@@ -1,6 +1,5 @@
 import contextlib
 import threading
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,24 +14,10 @@ from eventer_mcp.services.events import create_event
 from eventer_mcp.services.guests import remove_guest
 from eventer_mcp.services.users import create_user
 
-NewUser = Callable[[str], str]
-NewEvent = Callable[[str], str]
-AddGuest = Callable[[str, str], None]
+from .helpers import NewUser, Party
 
 
-@pytest.fixture
-def party(
-    session: Session, new_user: NewUser, new_event: NewEvent, add_guest: AddGuest
-) -> dict[str, str]:
-    """George hosts; Dana and Alex are guests. Returns their ids and the event id."""
-    george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
-    event_id = new_event(george)
-    add_guest(event_id, dana)
-    add_guest(event_id, alex)
-    return {"george": george, "dana": dana, "alex": alex, "event": event_id}
-
-
-def wine(session: Session, party: dict[str, str], quantity: int = 2) -> str:
+def wine(session: Session, party: Party, quantity: int = 2) -> str:
     added = items.add_item(
         session,
         party["george"],
@@ -43,13 +28,13 @@ def wine(session: Session, party: dict[str, str], quantity: int = 2) -> str:
         category="Drinks",
         est_cost="120",
     )
-    return added.item.id
+    return added.view.item.id
 
 
 # --- add_item ---------------------------------------------------------------------
 
 
-def test_add_item_cleans_and_stores_everything(session: Session, party: dict[str, str]) -> None:
+def test_add_item_cleans_and_stores_everything(session: Session, party: Party) -> None:
     # Act
     added = items.add_item(
         session,
@@ -62,7 +47,7 @@ def test_add_item_cleans_and_stores_everything(session: Session, party: dict[str
     )
 
     # Assert - category lower-cased so "Food"/"food" group together
-    item = added.item
+    item = added.view.item
     assert (item.name, item.quantity, item.category, item.est_cost_minor, item.created_by) == (
         "Greek salad",
         1,
@@ -72,7 +57,7 @@ def test_add_item_cleans_and_stores_everything(session: Session, party: dict[str
     )
 
 
-def test_same_name_is_reported_not_refused(session: Session, party: dict[str, str]) -> None:
+def test_same_name_is_reported_not_refused(session: Session, party: Party) -> None:
     # Arrange
     first = wine(session, party)
 
@@ -93,7 +78,7 @@ def test_same_name_is_reported_not_refused(session: Session, party: dict[str, st
     ids=["zero", "too_many", "no_name"],
 )
 def test_add_item_rejects_bad_input(
-    session: Session, party: dict[str, str], kwargs: dict[str, object], message: str
+    session: Session, party: Party, kwargs: dict[str, object], message: str
 ) -> None:
     # Arrange
     fields: dict[str, object] = {"name": "Chips", "quantity": 1, **kwargs}
@@ -103,9 +88,7 @@ def test_add_item_rejects_bad_input(
         items.add_item(session, party["dana"], party["event"], **fields)  # type: ignore[arg-type]
 
 
-def test_non_member_cannot_add_items(
-    session: Session, party: dict[str, str], new_user: NewUser
-) -> None:
+def test_non_member_cannot_add_items(session: Session, party: Party, new_user: NewUser) -> None:
     # Arrange
     stranger = new_user("Stranger")
 
@@ -114,10 +97,10 @@ def test_non_member_cannot_add_items(
         items.add_item(session, stranger, party["event"], name="Chips")
 
 
-# --- claim_item -------------------------------------------------------------------
+# --- claim_item: claims SET your total --------------------------------------------
 
 
-def test_partial_claims_add_up(session: Session, party: dict[str, str]) -> None:
+def test_partial_claims_by_two_people(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=3)
     items.claim_item(session, party["dana"], item_id, 1)
@@ -131,9 +114,7 @@ def test_partial_claims_add_up(session: Session, party: dict[str, str]) -> None:
     assert [(c.display_name, c.quantity) for c in view.claims] == [("Dana", 1), ("Alex", 2)]
 
 
-def test_claim_without_quantity_takes_everything_left(
-    session: Session, party: dict[str, str]
-) -> None:
+def test_claim_without_quantity_takes_everything_left(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=5)
     items.claim_item(session, party["dana"], item_id, 2)
@@ -145,19 +126,55 @@ def test_claim_without_quantity_takes_everything_left(
     assert (outcome.my_quantity, outcome.view.remaining) == (3, 0)
 
 
-def test_claiming_again_adds_to_my_claim(session: Session, party: dict[str, str]) -> None:
-    # Arrange
+def test_claiming_the_same_number_again_changes_nothing(session: Session, party: Party) -> None:
+    # Arrange - e.g. a client retrying after a timeout
     item_id = wine(session, party, quantity=4)
-    items.claim_item(session, party["dana"], item_id, 1)
+    items.claim_item(session, party["dana"], item_id, 2)
 
     # Act
     outcome = items.claim_item(session, party["dana"], item_id, 2)
 
-    # Assert - one claim row with 3, not two rows
-    assert [(c.display_name, c.quantity) for c in outcome.view.claims] == [("Dana", 3)]
+    # Assert - still 2, not 4
+    assert [(c.display_name, c.quantity) for c in outcome.view.claims] == [("Dana", 2)]
 
 
-def test_cannot_claim_more_than_is_left(session: Session, party: dict[str, str]) -> None:
+def test_claiming_less_reduces_my_claim(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = wine(session, party, quantity=4)
+    items.claim_item(session, party["dana"], item_id, 3)
+
+    # Act
+    outcome = items.claim_item(session, party["dana"], item_id, 1)
+
+    # Assert
+    assert (outcome.my_quantity, outcome.view.remaining) == (1, 3)
+
+
+def test_claiming_zero_drops_my_claim(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = wine(session, party, quantity=2)
+    items.claim_item(session, party["dana"], item_id, 2)
+
+    # Act
+    outcome = items.claim_item(session, party["dana"], item_id, 0)
+
+    # Assert
+    assert (outcome.my_quantity, outcome.view.claims, outcome.view.status) == (0, [], "open")
+
+
+def test_without_quantity_i_also_take_what_is_left(session: Session, party: Party) -> None:
+    # Arrange - I bring 1 of 3 already
+    item_id = wine(session, party, quantity=3)
+    items.claim_item(session, party["dana"], item_id, 1)
+
+    # Act
+    outcome = items.claim_item(session, party["dana"], item_id)
+
+    # Assert - my total becomes everything (1 + the 2 left)
+    assert outcome.my_quantity == 3
+
+
+def test_cannot_claim_more_than_is_available(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=2)
     items.claim_item(session, party["dana"], item_id, 1)
@@ -167,7 +184,7 @@ def test_cannot_claim_more_than_is_left(session: Session, party: dict[str, str])
         items.claim_item(session, party["alex"], item_id, 2)
 
 
-def test_fully_claimed_item_says_so(session: Session, party: dict[str, str]) -> None:
+def test_fully_claimed_item_says_so(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=1)
     items.claim_item(session, party["dana"], item_id)
@@ -177,8 +194,9 @@ def test_fully_claimed_item_says_so(session: Session, party: dict[str, str]) -> 
         items.claim_item(session, party["alex"], item_id)
 
 
+@pytest.mark.parametrize("call", ["claim_item", "unclaim_item", "mark_item_done", "delete_item"])
 def test_non_member_gets_not_found_for_an_item(
-    session: Session, party: dict[str, str], new_user: NewUser
+    session: Session, party: Party, new_user: NewUser, call: str
 ) -> None:
     # Arrange
     item_id = wine(session, party)
@@ -186,7 +204,7 @@ def test_non_member_gets_not_found_for_an_item(
 
     # Act + Assert - same message as a missing item
     with pytest.raises(NotFound, match="not found"):
-        items.claim_item(session, stranger, item_id)
+        getattr(items, call)(session, stranger, item_id)
 
 
 def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
@@ -206,7 +224,7 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
         for guest in (dana, alex):
             s.add(Membership(event_id=event_id, user_id=guest, role=Role.GUEST))
-        item_id = items.add_item(s, george, event_id, name="Wine", quantity=1).item.id
+        item_id = items.add_item(s, george, event_id, name="Wine", quantity=1).view.item.id
 
     barrier = threading.Barrier(2, timeout=1)
     real_count = items.claimed_total
@@ -214,7 +232,6 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
     def count_then_wait(session: Session, item: str) -> int:
         total = real_count(session, item)
         # Both threads meet here - only possible if neither is blocked by the lock.
-        # If one is blocked, the barrier times out (BrokenBarrierError) and we go on.
         with contextlib.suppress(threading.BrokenBarrierError):
             barrier.wait()
         return total
@@ -232,8 +249,9 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
         except OperationalError:
             results[user_id] = "locked"
 
-    # Act
     threads = [threading.Thread(target=claim, args=(u,)) for u in (dana, alex)]
+
+    # Act
     for t in threads:
         t.start()
     for t in threads:
@@ -245,10 +263,10 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
     assert (sorted(results.values()), total) == (["conflict", "ok"], 1)
 
 
-# --- unclaim, done, delete ----------------------------------------------------------
+# --- unclaim ----------------------------------------------------------------------
 
 
-def test_unclaim_frees_the_units(session: Session, party: dict[str, str]) -> None:
+def test_unclaim_frees_the_units(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=2)
     items.claim_item(session, party["dana"], item_id)
@@ -260,7 +278,7 @@ def test_unclaim_frees_the_units(session: Session, party: dict[str, str]) -> Non
     assert (view.claimed, view.remaining, view.status) == (0, 2, "open")
 
 
-def test_unclaim_without_a_claim(session: Session, party: dict[str, str]) -> None:
+def test_unclaim_without_a_claim(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party)
 
@@ -269,33 +287,94 @@ def test_unclaim_without_a_claim(session: Session, party: dict[str, str]) -> Non
         items.unclaim_item(session, party["dana"], item_id)
 
 
-def test_claimer_marks_done_and_it_is_frozen(session: Session, party: dict[str, str]) -> None:
+# --- done / reopen ----------------------------------------------------------------
+
+
+def test_claimer_marks_a_fully_claimed_item_done(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=2)
     items.claim_item(session, party["dana"], item_id, 1)
+    items.claim_item(session, party["alex"], item_id, 1)
 
     # Act
     view = items.mark_item_done(session, party["dana"], item_id)
 
-    # Assert - done; no more claims or unclaims
-    assert view.status == "done"
-    with pytest.raises(Conflict, match="already marked done"):
-        items.claim_item(session, party["alex"], item_id)
+    # Assert
+    assert (view.status, view.remaining) == ("done", 0)
 
 
-def test_host_can_mark_done_without_a_claim(session: Session, party: dict[str, str]) -> None:
+@pytest.mark.parametrize("call", ["claim_item", "unclaim_item"])
+def test_done_item_is_frozen(session: Session, party: Party, call: str) -> None:
     # Arrange
-    item_id = items.add_item(session, party["dana"], party["event"], name="Ice").item.id
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+    items.mark_item_done(session, party["dana"], item_id)
+
+    # Act + Assert
+    with pytest.raises(Conflict, match="already marked done"):
+        getattr(items, call)(session, party["dana"], item_id)
+
+
+def test_claimer_cannot_close_a_partly_claimed_item(session: Session, party: Party) -> None:
+    # Arrange - 2 of 3 still unclaimed
+    item_id = wine(session, party, quantity=3)
+    items.claim_item(session, party["dana"], item_id, 1)
+
+    # Act + Assert
+    with pytest.raises(Conflict, match="2 of 'Wine' still unclaimed. Ask the host"):
+        items.mark_item_done(session, party["dana"], item_id)
+
+
+def test_host_closing_a_partly_claimed_item_drops_the_rest(session: Session, party: Party) -> None:
+    # Arrange - "we needed less"
+    item_id = wine(session, party, quantity=3)
+    items.claim_item(session, party["dana"], item_id, 1)
 
     # Act
-    first = items.mark_item_done(session, party["george"], item_id)
-    second = items.mark_item_done(session, party["george"], item_id)  # harmless repeat
+    view = items.mark_item_done(session, party["george"], item_id)
+
+    # Assert - quantity shrinks to what was claimed; Dana still brings 1
+    assert (
+        view.status,
+        view.item.quantity,
+        [(c.display_name, c.quantity) for c in view.claims],
+    ) == (
+        "done",
+        1,
+        [("Dana", 1)],
+    )
+
+
+def test_host_closing_an_unclaimed_item_brought_it_himself(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = items.add_item(
+        session, party["dana"], party["event"], name="Ice", quantity=2
+    ).view.item.id
+
+    # Act
+    view = items.mark_item_done(session, party["george"], item_id)
 
     # Assert
-    assert (first.status, second.item.done_at) == ("done", first.item.done_at)
+    assert (view.status, [(c.display_name, c.quantity) for c in view.claims]) == (
+        "done",
+        [("George", 2)],
+    )
 
 
-def test_guest_without_claim_cannot_mark_done(session: Session, party: dict[str, str]) -> None:
+def test_marking_done_twice_is_harmless(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+    first = items.mark_item_done(session, party["dana"], item_id)
+
+    # Act
+    second = items.mark_item_done(session, party["dana"], item_id)
+
+    # Assert
+    assert second.item.done_at == first.item.done_at
+
+
+def test_guest_without_claim_cannot_mark_done(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party)
 
@@ -304,9 +383,36 @@ def test_guest_without_claim_cannot_mark_done(session: Session, party: dict[str,
         items.mark_item_done(session, party["alex"], item_id)
 
 
-def test_creator_deletes_item_and_its_claims(session: Session, party: dict[str, str]) -> None:
+def test_host_reopens_a_done_item(session: Session, party: Party) -> None:
     # Arrange
-    item_id = items.add_item(session, party["dana"], party["event"], name="Chips").item.id
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+    items.mark_item_done(session, party["dana"], item_id)
+
+    # Act
+    view = items.reopen_item(session, party["george"], item_id)
+
+    # Assert - back to "claimed", and claims can change again
+    assert (view.status, view.item.done_at) == ("claimed", None)
+
+
+def test_guest_cannot_reopen(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+    items.mark_item_done(session, party["dana"], item_id)
+
+    # Act + Assert
+    with pytest.raises(Forbidden, match="Only the host can reopen"):
+        items.reopen_item(session, party["dana"], item_id)
+
+
+# --- delete -----------------------------------------------------------------------
+
+
+def test_creator_deletes_item_and_its_claims(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = items.add_item(session, party["dana"], party["event"], name="Chips").view.item.id
     items.claim_item(session, party["alex"], item_id)
 
     # Act
@@ -314,20 +420,32 @@ def test_creator_deletes_item_and_its_claims(session: Session, party: dict[str, 
 
     # Assert
     assert (name, items.claimed_total(session, item_id)) == ("Chips", 0)
-    with pytest.raises(NotFound):
-        items.claim_item(session, party["alex"], item_id)
 
 
-def test_other_guest_cannot_delete(session: Session, party: dict[str, str]) -> None:
+def test_host_deletes_a_guests_item(session: Session, party: Party) -> None:
     # Arrange
-    item_id = items.add_item(session, party["dana"], party["event"], name="Chips").item.id
+    item_id = items.add_item(session, party["dana"], party["event"], name="Chips").view.item.id
+
+    # Act
+    name = items.delete_item(session, party["george"], item_id)
+
+    # Assert
+    assert name == "Chips"
+
+
+def test_other_guest_cannot_delete(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = items.add_item(session, party["dana"], party["event"], name="Chips").view.item.id
 
     # Act + Assert
     with pytest.raises(Forbidden, match="Only the person who added"):
         items.delete_item(session, party["alex"], item_id)
 
 
-def test_removing_a_guest_reopens_their_claims(session: Session, party: dict[str, str]) -> None:
+# --- removing a guest -------------------------------------------------------------
+
+
+def test_removing_a_guest_reopens_their_open_claims(session: Session, party: Party) -> None:
     # Arrange
     item_id = wine(session, party, quantity=2)
     items.claim_item(session, party["dana"], item_id)
@@ -339,12 +457,29 @@ def test_removing_a_guest_reopens_their_claims(session: Session, party: dict[str
     assert items.claimed_total(session, item_id) == 0
 
 
-def test_done_item_cannot_be_unclaimed(session: Session, party: dict[str, str]) -> None:
-    # Arrange
-    item_id = wine(session, party)
+def test_removing_a_guest_keeps_claims_on_done_items(session: Session, party: Party) -> None:
+    # Arrange - Dana already brought the wine
+    item_id = wine(session, party, quantity=1)
     items.claim_item(session, party["dana"], item_id)
     items.mark_item_done(session, party["dana"], item_id)
 
-    # Act + Assert
-    with pytest.raises(Conflict, match="can't be unclaimed"):
-        items.unclaim_item(session, party["dana"], item_id)
+    # Act
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Assert - history of who brought what stays
+    assert items.claimed_total(session, item_id) == 1
+
+
+def test_removing_a_guest_leaves_their_other_events_alone(
+    session: Session, party: Party, new_event: object
+) -> None:
+    # Arrange - Dana hosts her own event too, with a claim there
+    own_event = new_event(party["dana"])  # type: ignore[operator]
+    own_item = items.add_item(session, party["dana"], own_event, name="Cake").view.item.id
+    items.claim_item(session, party["dana"], own_item)
+
+    # Act
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Assert
+    assert items.claimed_total(session, own_item) == 1

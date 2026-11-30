@@ -20,6 +20,8 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Layers: `tools/` (thin MCP layer) → `services/` (logic + permissions, no MCP imports) → `algorithms/` (pure functions) → `models.py`/`db.py`.
 - Tools never check permissions or query the database themselves: one service call inside `run_tool`, then build the schema. If a tool needs more data, the service returns it.
 - Services take `(session, actor_id, ...)`. Identity comes from `identity.current_user_id()`, **never from a tool argument**.
+- Changing an item or its claims: lock the item first (`items._lock`: UPDATE + refresh), THEN read and check. Never decide on a copy loaded before the lock.
+- Group/identify people by user id, never by display name (names aren't unique).
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
 - Length limits live once in `models.py` (`NAME_MAX`, `DIETARY_MAX`, ...); services import them, never redefine them.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.

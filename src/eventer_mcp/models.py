@@ -166,7 +166,10 @@ class Membership(SQLModel, table=True):
     dietary: str | None = Field(default=None, max_length=DIETARY_MAX)  # e.g. "vegetarian"
     # Labels this person doesn't consume, e.g. "fish,meat,pork" (labels.py). Used for
     # fair splitting: they don't pay for items/expenses containing these.
-    excludes: str = Field(default="", max_length=LABELS_MAX)
+    # server_default: an ALTER TABLE adding this column to existing rows fills in "" (M6).
+    excludes: str = Field(
+        default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
+    )
     # Notes are visible only to the host and the guest themselves (see guests.py).
     notes: str | None = Field(default=None, max_length=MEMBER_NOTES_MAX)
     joined_at: datetime = _timestamp()
@@ -188,7 +191,10 @@ class Item(SQLModel, table=True):
     done = done_at is set. (Same lesson as the host: one source of truth.)
     """
 
-    __table_args__ = (CheckConstraint("quantity >= 1", name="item_quantity_positive"),)
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="item_quantity_positive"),
+        CheckConstraint("est_cost_minor >= 0", name="item_cost_not_negative"),
+    )
 
     id: str = Field(default_factory=lambda: ids.new_id(ids.ITEM), primary_key=True)
     event_id: str = Field(foreign_key="event.id", index=True)
@@ -199,11 +205,13 @@ class Item(SQLModel, table=True):
     # Estimated cost for the WHOLE quantity, in minor units. None = unknown.
     est_cost_minor: int | None = Field(default=None, sa_type=BigInteger)
     # What it contains, e.g. "alcohol" (labels.py): who shares its cost depends on it.
-    contains: str = Field(default="", max_length=LABELS_MAX)
+    contains: str = Field(
+        default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
+    )
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
-    # Bumped by every claim change. Updating it is also how a claim takes the item's
-    # write lock first, so two people can't both take the last unit (services/items.py).
+    # Bumped by EVERY change to the item or its claims: updating it is how a change takes
+    # the item's write lock first (services/items.py, "lock, then read").
     updated_at: datetime = _timestamp()
     done_at: datetime | None = Field(default=None, sa_type=UTCDateTime)  # bought/brought
 

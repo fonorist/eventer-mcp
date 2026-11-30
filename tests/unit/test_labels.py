@@ -1,4 +1,6 @@
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from eventer_mcp import labels
 from eventer_mcp.errors import InvalidInput
@@ -56,3 +58,23 @@ def test_none_means_no_labels_and_output_is_sorted_text() -> None:
         labels.NO_LABELS,
         ["fish", "pork"],
     )
+
+
+@given(st.sets(st.sampled_from(list(Label))))
+def test_any_label_set_round_trips_through_storage(chosen: set[Label]) -> None:
+    # Arrange
+    original = frozenset(chosen)
+
+    # Act
+    restored = labels.from_db(labels.to_db(original))
+
+    # Assert
+    assert restored == original
+
+
+def test_help_text_lists_every_label() -> None:
+    # Act - built from the enum, so a new label appears in tool descriptions by itself
+    text = labels.HELP
+
+    # Assert
+    assert all(label.value in text for label in Label)

@@ -10,12 +10,11 @@ from mcp.server import MCPServer
 from pydantic import Field
 from sqlmodel import Session
 
-from eventer_mcp import schemas
+from eventer_mcp import labels, schemas
 from eventer_mcp.services import items, shopping
 from eventer_mcp.tools._hints import (
     ADDITIVE,
     IDEMPOTENT_ADD,
-    LABELS_HELP,
     OVERWRITES,
     READ_ONLY,
     REMOVES,
@@ -32,8 +31,9 @@ Amount = Annotated[
 Contains = Annotated[
     list[str] | None,
     Field(
-        description=f"What the item contains. {LABELS_HELP} e.g. wine/beer: ['alcohol'], "
-        "steak: ['meat'], salmon: ['fish'], cheese: ['dairy']. Omit if none apply."
+        description=f"What the item contains. {labels.HELP} e.g. wine/beer: ['alcohol'], "
+        "steak: ['meat'], bacon: ['pork'] (counts as meat too), salmon: ['fish'], "
+        "cheese: ['dairy']. Omit if none apply."
     ),
 ]
 
@@ -73,7 +73,7 @@ def register(mcp: MCPServer) -> None:
                 est_cost=est_cost,
                 contains=contains,
             )
-            out = schemas.item_out(items.item_view(session, added.item))
+            out = schemas.item_out(added.view)
             summary = f"Added '{out.name}' x{_units(out.quantity, out.unit)} ({out.id})."
             if added.same_name:
                 ids = ", ".join(i.id for i in added.same_name)
@@ -93,7 +93,7 @@ def register(mcp: MCPServer) -> None:
         category: Annotated[str | None, Field(description="'' clears it")] = None,
         est_cost: Amount = None,
         contains: Annotated[
-            list[str] | None, Field(description=f"{LABELS_HELP} [] clears all labels.")
+            list[str] | None, Field(description=f"{labels.HELP} [] clears all labels.")
         ] = None,
     ) -> schemas.ItemResult:
         """Change an item (whoever added it, or the host). Pass only what changes."""
@@ -116,16 +116,21 @@ def register(mcp: MCPServer) -> None:
 
         return run_tool(action)
 
-    @mcp.tool(title="Claim item", annotations=ADDITIVE)
+    @mcp.tool(title="Claim item", annotations=IDEMPOTENT_ADD)
     def claim_item(
         item_id: ItemId,
         quantity: Annotated[
-            int | None, Field(description="How many you'll bring. Omit to take everything left.")
+            int | None,
+            Field(
+                description="How many you'll bring IN TOTAL (sets your claim; 0 = none). "
+                "Omit to take everything still unclaimed."
+            ),
         ] = None,
     ) -> schemas.ItemResult:
         """Reserve all or part of an item ("I'll bring it"). No price needed now.
 
-        Claiming the same item again adds to your claim.
+        Sets your total for this item: claiming 2 again changes nothing, claiming 1
+        reduces it. Safe to retry.
         """
 
         def action(session: Session, actor_id: str) -> schemas.ItemResult:
@@ -136,9 +141,14 @@ def register(mcp: MCPServer) -> None:
                 if view.remaining
                 else "It's fully covered now."
             )
+            mine = (
+                f"You're bringing {_units(outcome.my_quantity, view.item.unit)} of "
+                f"'{view.item.name}'."
+                if outcome.my_quantity
+                else f"You're no longer bringing '{view.item.name}'."
+            )
             return schemas.ItemResult(
-                summary=f"You're bringing {_units(outcome.my_quantity, view.item.unit)} of "
-                f"'{view.item.name}'. {left}",
+                summary=f"{mine} {left}",
                 item=schemas.item_out(view),
             )
 
@@ -159,12 +169,30 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(title="Mark item done", annotations=IDEMPOTENT_ADD)
     def mark_item_done(item_id: ItemId) -> schemas.ItemResult:
-        """Mark an item as bought/brought (someone bringing it, or the host)."""
+        """Mark an item as bought/brought.
+
+        Someone bringing it can do this once it's fully claimed. The host can close it
+        anyway: unclaimed units are dropped ("we needed less"), and if nobody claimed it,
+        the host is recorded as bringing it. If fewer were needed, lower the quantity
+        with update_item first.
+        """
 
         def action(session: Session, actor_id: str) -> schemas.ItemResult:
             view = items.mark_item_done(session, actor_id, item_id)
             return schemas.ItemResult(
                 summary=f"'{view.item.name}' is marked done.", item=schemas.item_out(view)
+            )
+
+        return run_tool(action)
+
+    @mcp.tool(title="Reopen item", annotations=IDEMPOTENT_ADD)
+    def reopen_item(item_id: ItemId) -> schemas.ItemResult:
+        """Undo "done" on an item (host only), e.g. if it was marked done by mistake."""
+
+        def action(session: Session, actor_id: str) -> schemas.ItemResult:
+            view = items.reopen_item(session, actor_id, item_id)
+            return schemas.ItemResult(
+                summary=f"'{view.item.name}' is open again.", item=schemas.item_out(view)
             )
 
         return run_tool(action)

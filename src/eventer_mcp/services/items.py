@@ -1,16 +1,26 @@
 """Items and claims: what the event needs, and who brings what.
 
-Race safety (the "last bottle" problem): two guests claim the last unit at the same
-moment. Each claim must first LOCK the item, then count what's left, then insert.
-We lock by updating the item's `updated_at` - a plain UPDATE is the one lock that
-works the same on both databases:
-  - Postgres: the UPDATE row-locks the item; a second claimer waits until the first
-    commits, then reads the fresh total.
+LOCK, THEN READ (the "last bottle" problem and its cousins):
+every change to an item or its claims first LOCKS the item, then (re)reads it and its
+claims, then checks the rules, then writes. We lock by updating `updated_at` - a plain
+UPDATE is the one lock that works the same on both databases:
+  - Postgres: the UPDATE row-locks the item; a second writer waits for the first to commit.
   - SQLite: any write takes the database's write lock; same effect.
-Counting BEFORE locking would let both read "1 left" and both insert.
+After locking we REFRESH the item: a copy loaded earlier in the session may be stale
+(the host may have changed its quantity or marked it done meanwhile).
+
+CLAIMS SET, THEY DON'T ADD: claim_item(quantity=2) means "I'm bringing 2 in total".
+Sending it twice (e.g. a client retry) changes nothing; a smaller number reduces it.
+
+DONE: an item is done when everything needed is bought. Rules:
+  - someone bringing it can mark it done only if it's fully claimed;
+  - the host can close it anyway: "we don't need the rest" -> quantity shrinks to what
+    was claimed; if nobody claimed anything, the host bought it himself;
+  - the host can reopen a done item; while done, claims and quantity are frozen.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import update
@@ -39,6 +49,15 @@ MAX_QUANTITY = 1000
 ItemStatus = Literal["open", "partly_claimed", "claimed", "done"]
 
 
+def derive_status(quantity: int, claimed: int, done_at: datetime | None) -> ItemStatus:
+    """THE one place an item's status is worked out (items and shopping list both use it)."""
+    if done_at is not None:
+        return "done"
+    if claimed >= quantity:
+        return "claimed"
+    return "partly_claimed" if claimed > 0 else "open"
+
+
 @dataclass(frozen=True)
 class ClaimView:
     user_id: str
@@ -53,7 +72,7 @@ class ItemView:
     item: Item
     claims: list[ClaimView]
     claimed: int
-    remaining: int
+    remaining: int  # still needs someone (always 0 when done)
     status: ItemStatus
     contains: labels.Labels
     currency: str  # the event's currency, for showing the estimate
@@ -61,22 +80,23 @@ class ItemView:
 
 @dataclass(frozen=True)
 class AddedItem:
-    item: Item
+    view: ItemView
     same_name: list[Item]  # items already on the list with the same name (a hint, not an error)
 
 
 @dataclass(frozen=True)
 class ClaimOutcome:
     view: ItemView
-    my_quantity: int  # how many the caller now brings in total
+    my_quantity: int  # how many the caller now brings in total (0 = none)
 
 
 # --- helpers ---------------------------------------------------------------------
 
 
-def _check_quantity(quantity: int) -> int:
-    if not 1 <= quantity <= MAX_QUANTITY:
-        raise InvalidInput(f"Quantity must be between 1 and {MAX_QUANTITY}.")
+def _check_quantity(quantity: int, *, allow_zero: bool = False) -> int:
+    low = 0 if allow_zero else 1
+    if not low <= quantity <= MAX_QUANTITY:
+        raise InvalidInput(f"Quantity must be between {low} and {MAX_QUANTITY}.")
     return quantity
 
 
@@ -93,11 +113,12 @@ def _get_item(session: Session, actor_id: str, item_id: str) -> tuple[Item, Memb
     raise NotFound(f"Item '{item_id}' not found. Use the shopping list to see item ids.")
 
 
-def _lock_item(session: Session, item_id: str) -> None:
-    """Take the item's write lock (see module docstring) before reading claim totals."""
+def _lock(session: Session, item: Item) -> None:
+    """Lock the item (see module docstring), then reload it: never act on a stale copy."""
     session.connection().execute(
-        update(Item).where(col(Item.id) == item_id).values(updated_at=utcnow())
+        update(Item).where(col(Item.id) == item.id).values(updated_at=utcnow())
     )
+    session.refresh(item)
 
 
 def claimed_total(session: Session, item_id: str) -> int:
@@ -106,6 +127,10 @@ def claimed_total(session: Session, item_id: str) -> int:
         select(func.coalesce(func.sum(Claim.quantity), 0)).where(Claim.item_id == item_id)
     ).one()
     return int(total)
+
+
+def _my_claim(session: Session, item_id: str, user_id: str) -> Claim | None:
+    return session.get(Claim, {"item_id": item_id, "user_id": user_id})
 
 
 def item_view(session: Session, item: Item) -> ItemView:
@@ -117,28 +142,34 @@ def item_view(session: Session, item: Item) -> ItemView:
     ).all()
     claims = [ClaimView(user.id, user.display_name, claim.quantity) for claim, user in rows]
     claimed = sum(c.quantity for c in claims)
-    status: ItemStatus
-    if item.done_at is not None:
-        status = "done"
-    elif claimed >= item.quantity:
-        status = "claimed"
-    elif claimed > 0:
-        status = "partly_claimed"
-    else:
-        status = "open"
+    event = session.get(Event, item.event_id)
+    if event is None:  # pragma: no cover - impossible: the foreign key guarantees it
+        raise LookupError(f"Event {item.event_id} of item {item.id} is missing")
+    status = derive_status(item.quantity, claimed, item.done_at)
     return ItemView(
         item=item,
         claims=claims,
         claimed=claimed,
-        remaining=max(item.quantity - claimed, 0),
+        remaining=0 if status == "done" else max(item.quantity - claimed, 0),
         status=status,
         contains=labels.from_db(item.contains),
-        currency=event.currency if (event := session.get(Event, item.event_id)) else "ILS",
+        currency=event.currency,
     )
 
 
 def _same_name(a: str, b: str) -> bool:
     return a.casefold() == b.casefold()
+
+
+def _clean_category(category: str | None) -> str | None:
+    cleaned = clean_optional_text(category, "Category", CATEGORY_MAX)
+    # Lower-case so "Drinks" and "drinks" end up in the same shopping-list group.
+    return cleaned.lower() if cleaned else None
+
+
+def _require_owner_or_host(item: Item, membership: Membership, actor_id: str, what: str) -> None:
+    if item.created_by != actor_id and membership.role != Role.HOST:
+        raise Forbidden(f"Only the person who added this item, or the host, can {what} it.")
 
 
 # --- services --------------------------------------------------------------------
@@ -158,26 +189,28 @@ def add_item(
 ) -> AddedItem:
     """Add an item to the event's list (any member).
 
-    `contains`: consumption labels, e.g. ["alcohol"] for wine (labels.py).
+    `contains`: consumption labels, e.g. ["alcohol"] for wine (labels.py); "pork" also
+    adds "meat".
     """
     require_member(session, event_id, actor_id)
     clean_name = clean_text(name, "Item name", ITEM_NAME_MAX)
-    clean_category = clean_optional_text(category, "Category", CATEGORY_MAX)
     existing = session.exec(select(Item).where(Item.event_id == event_id)).all()
     item = Item(
         event_id=event_id,
         name=clean_name,
         quantity=_check_quantity(quantity),
         unit=clean_optional_text(unit, "Unit", UNIT_MAX),
-        # Lower-case so "Drinks" and "drinks" end up in the same shopping-list group.
-        category=clean_category.lower() if clean_category else None,
+        category=_clean_category(category),
         est_cost_minor=None if est_cost is None else parse_amount(est_cost, allow_zero=True),
-        contains=labels.to_db(labels.parse_labels(contains)),
+        contains=labels.to_db(labels.item_labels(contains)),
         created_by=actor_id,
     )
     session.add(item)
     session.flush()
-    return AddedItem(item=item, same_name=[i for i in existing if _same_name(i.name, clean_name)])
+    return AddedItem(
+        view=item_view(session, item),
+        same_name=[i for i in existing if _same_name(i.name, clean_name)],
+    )
 
 
 def update_item(
@@ -195,105 +228,140 @@ def update_item(
     """Change an item (whoever added it, or the host). None = unchanged.
 
     unit/category: "" clears. contains: [] clears all labels. est_cost: "0" = free.
-    The quantity can't go below what's already claimed.
+    The quantity can't go below what's already claimed, and can't change while the item
+    is done (reopen it first).
     """
     item, membership = _get_item(session, actor_id, item_id)
-    if item.created_by != actor_id and membership.role != Role.HOST:
-        raise Forbidden("Only the person who added this item, or the host, can change it.")
+    _require_owner_or_host(item, membership, actor_id, "change")
     if all(v is None for v in (name, quantity, unit, category, est_cost, contains)):
         raise InvalidInput("Nothing to update. Pass at least one field to change.")
 
-    if name is not None:
-        item.name = clean_text(name, "Item name", ITEM_NAME_MAX)
+    _lock(session, item)  # also bumps updated_at: every change to an item does
     if quantity is not None:
         _check_quantity(quantity)
-        _lock_item(session, item.id)  # same lock as claims: the claimed total can't move
+        if item.done_at is not None:
+            raise Conflict(f"'{item.name}' is done; reopen it before changing the quantity.")
         claimed = claimed_total(session, item.id)
         if quantity < claimed:
             raise Conflict(
                 f"{claimed} of '{item.name}' are already claimed; quantity can't go lower."
             )
         item.quantity = quantity
+    if name is not None:
+        item.name = clean_text(name, "Item name", ITEM_NAME_MAX)
     if unit is not None:
         item.unit = clean_optional_text(unit, "Unit", UNIT_MAX)
     if category is not None:
-        cleaned = clean_optional_text(category, "Category", CATEGORY_MAX)
-        item.category = cleaned.lower() if cleaned else None
+        item.category = _clean_category(category)
     if est_cost is not None:
         item.est_cost_minor = parse_amount(est_cost, allow_zero=True)
     if contains is not None:
-        item.contains = labels.to_db(labels.parse_labels(contains))
+        item.contains = labels.to_db(labels.item_labels(contains))
     session.add(item)
     session.flush()
-    session.refresh(item)
     return item_view(session, item)
 
 
 def claim_item(
     session: Session, actor_id: str, item_id: str, quantity: int | None = None
 ) -> ClaimOutcome:
-    """ "I'll bring it." quantity None = everything still unclaimed. Claiming again adds to
-    your previous claim. Never more than the item's quantity in total."""
+    """ "I'm bringing N of this in total." Sets (doesn't add to) the caller's claim.
+
+    quantity None = everything still unclaimed (on top of what I already bring).
+    quantity 0 = drop my claim. Never more than the item's quantity in total.
+    """
     item, _ = _get_item(session, actor_id, item_id)
+    if quantity is not None:
+        _check_quantity(quantity, allow_zero=True)
+
+    _lock(session, item)  # 1. lock + fresh item ...
     if item.done_at is not None:
         raise Conflict(f"'{item.name}' is already marked done.")
-    if quantity is not None:
-        _check_quantity(quantity)
-
-    _lock_item(session, item.id)  # 1. lock ...
-    remaining = item.quantity - claimed_total(session, item.id)  # 2. ... then count
-    if remaining <= 0:
-        raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
-    take = remaining if quantity is None else quantity
-    if take > remaining:
-        raise Conflict(f"Only {remaining} of '{item.name}' left to claim.")
-
-    claim = session.get(Claim, {"item_id": item.id, "user_id": actor_id})
-    if claim is None:
-        claim = Claim(item_id=item.id, user_id=actor_id, quantity=take)
+    mine = _my_claim(session, item.id, actor_id)
+    my_now = mine.quantity if mine else 0
+    others = claimed_total(session, item.id) - my_now  # 2. ... then count
+    available = item.quantity - others  # the most I can bring in total
+    if quantity is None:
+        if available <= my_now:
+            raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
+        target = available
     else:
-        claim.quantity += take
-    session.add(claim)  # 3. insert/update
+        target = quantity
+        if target > available:
+            raise Conflict(f"Only {available} of '{item.name}' left to claim.")
+
+    if target == 0:  # 3. write
+        if mine is not None:
+            session.delete(mine)
+    elif mine is None:
+        session.add(Claim(item_id=item.id, user_id=actor_id, quantity=target))
+    else:
+        mine.quantity = target
+        session.add(mine)
     session.flush()
-    session.refresh(item)  # updated_at changed in the database
-    return ClaimOutcome(view=item_view(session, item), my_quantity=claim.quantity)
+    return ClaimOutcome(view=item_view(session, item), my_quantity=target)
 
 
 def unclaim_item(session: Session, actor_id: str, item_id: str) -> ItemView:
     """Drop your whole claim on an item."""
     item, _ = _get_item(session, actor_id, item_id)
-    claim = session.get(Claim, {"item_id": item.id, "user_id": actor_id})
-    if claim is None:
+    _lock(session, item)
+    mine = _my_claim(session, item.id, actor_id)
+    if mine is None:
         raise NotFound(f"You haven't claimed '{item.name}'.")
     if item.done_at is not None:
         raise Conflict(f"'{item.name}' is already marked done; it can't be unclaimed.")
-    _lock_item(session, item.id)
-    session.delete(claim)
+    session.delete(mine)
     session.flush()
-    session.refresh(item)
     return item_view(session, item)
 
 
 def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
-    """Mark an item bought/brought. Allowed for someone who claimed it, or the host.
-    Marking it twice is harmless."""
+    """Mark an item bought/brought (see "DONE" in the module docstring). Repeating is harmless."""
     item, membership = _get_item(session, actor_id, item_id)
-    has_claim = session.get(Claim, {"item_id": item.id, "user_id": actor_id}) is not None
-    if not has_claim and membership.role != Role.HOST:
+    _lock(session, item)
+    if item.done_at is not None:
+        return item_view(session, item)
+
+    is_host = membership.role == Role.HOST
+    claimed = claimed_total(session, item.id)
+    if _my_claim(session, item.id, actor_id) is None and not is_host:
         raise Forbidden("Only someone bringing this item, or the host, can mark it done.")
-    if item.done_at is None:
-        item.done_at = utcnow()
+    if claimed < item.quantity:
+        missing = item.quantity - claimed
+        if not is_host:
+            raise Conflict(
+                f"{missing} of '{item.name}' still unclaimed. Ask the host to close it, "
+                "or reduce the quantity first."
+            )
+        if claimed == 0:  # nobody claimed it: the host bought it himself
+            session.add(Claim(item_id=item.id, user_id=actor_id, quantity=item.quantity))
+        else:  # "we don't need the rest"
+            item.quantity = claimed
+    item.done_at = utcnow()
+    session.add(item)
+    session.flush()
+    return item_view(session, item)
+
+
+def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
+    """Undo "done" (host only): claims and quantity can change again. Repeating is harmless."""
+    item, membership = _get_item(session, actor_id, item_id)
+    if membership.role != Role.HOST:
+        raise Forbidden("Only the host can reopen an item.")
+    _lock(session, item)
+    if item.done_at is not None:
+        item.done_at = None
         session.add(item)
         session.flush()
     return item_view(session, item)
 
 
 def delete_item(session: Session, actor_id: str, item_id: str) -> str:
-    """Delete an item and its claims. Allowed for whoever added it, or the host.
-    Returns the item's name."""
+    """Delete an item and its claims (whoever added it, or the host). Returns its name."""
     item, membership = _get_item(session, actor_id, item_id)
-    if item.created_by != actor_id and membership.role != Role.HOST:
-        raise Forbidden("Only the person who added this item, or the host, can delete it.")
+    _require_owner_or_host(item, membership, actor_id, "delete")
+    _lock(session, item)  # no claim can sneak in while we delete
     name = item.name
     for claim in session.exec(select(Claim).where(Claim.item_id == item.id)).all():
         session.delete(claim)
@@ -303,9 +371,15 @@ def delete_item(session: Session, actor_id: str, item_id: str) -> str:
 
 
 def delete_claims_of_user(session: Session, event_id: str, user_id: str) -> None:
-    """Used when a guest is removed: their claims go back to 'open'."""
-    item_ids = select(Item.id).where(Item.event_id == event_id)
-    for claim in session.exec(
-        select(Claim).where(Claim.user_id == user_id, col(Claim.item_id).in_(item_ids))
-    ).all():
-        session.delete(claim)
+    """Used when a guest is removed: their claims on NOT-done items go back to the list.
+    Claims on done items stay: they record who actually brought what."""
+    rows = session.exec(
+        select(Claim, Item)
+        .join(Item, col(Item.id) == col(Claim.item_id))
+        .where(Claim.user_id == user_id, Item.event_id == event_id)
+    ).all()
+    for claim, item in rows:
+        _lock(session, item)
+        if item.done_at is None:
+            session.delete(claim)
+    session.flush()

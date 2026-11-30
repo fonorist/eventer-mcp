@@ -25,6 +25,15 @@ Labels = frozenset[Label]
 NO_LABELS: Labels = frozenset()
 ALL_LABELS = ", ".join(label.value for label in Label)
 
+# Help text for tool descriptions - built from the enum, so a new label shows up
+# everywhere automatically.
+HELP = f"Consumption labels from: {ALL_LABELS}. Used for fair cost splitting."
+
+# What an ITEM label implies: pork is meat. So bacon labelled only "pork" still isn't
+# charged to a vegetarian (who excludes "meat"), while someone who avoids only pork
+# still pays for beef. Applied to items, never to people.
+IMPLIES: dict[Label, Labels] = {Label.PORK: frozenset({Label.MEAT})}
+
 
 def parse_labels(values: Iterable[str] | None) -> Labels:
     """['Alcohol', ' meat '] -> {ALCOHOL, MEAT}. None or [] -> none. Unknown -> InvalidInput."""
@@ -42,6 +51,13 @@ def parse_labels(values: Iterable[str] | None) -> Labels:
     return frozenset(parsed)
 
 
+def item_labels(values: Iterable[str] | None) -> Labels:
+    """Labels for an item: parse_labels plus what they imply (pork -> also meat)."""
+    parsed = parse_labels(values)
+    implied = {extra for label in parsed for extra in IMPLIES.get(label, NO_LABELS)}
+    return parsed | implied
+
+
 def to_db(labels: Labels) -> str:
     """Stored form: sorted, comma-separated - "alcohol,meat". Empty set -> ""."""
     return ",".join(sorted(label.value for label in labels))
@@ -51,7 +67,8 @@ def from_db(stored: str | None) -> Labels:
     """Inverse of to_db. Ignores labels that no longer exist (if one is ever removed)."""
     if not stored:
         return NO_LABELS
-    return frozenset(Label(v) for v in stored.split(",") if v in Label._value2member_map_)
+    known = {label.value for label in Label}
+    return frozenset(Label(v) for v in stored.split(",") if v in known)
 
 
 def as_list(labels: Labels) -> list[str]:

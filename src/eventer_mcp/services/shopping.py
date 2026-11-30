@@ -2,9 +2,10 @@
 
 Two queries in total (items, then all their claims with names) instead of one query
 per item - the list stays fast however many items there are.
-Costs are ESTIMATES in minor units. When an item is split between people, its estimate
-is split by quantity; any leftover agora goes to the last share, so group totals
-always add up exactly to the overall total.
+Costs are ESTIMATES in minor units, split by quantity with algorithms.split (exact:
+the parts always add up to the item's estimate).
+Groups are keyed by user id and a `kind`, never by label text: display names aren't
+unique, and a user may even be called "Unclaimed".
 """
 
 from collections import defaultdict
@@ -14,31 +15,42 @@ from typing import Literal
 from sqlmodel import Session, col, select
 
 from eventer_mcp import labels
+from eventer_mcp.algorithms.split import split_by_weights
 from eventer_mcp.errors import InvalidInput
 from eventer_mcp.models import Claim, Item, User
 from eventer_mcp.services._perms import require_member
-from eventer_mcp.services.items import ItemStatus
+from eventer_mcp.services.items import ItemStatus, derive_status
 
 GroupBy = Literal["assignee", "category"]
-UNCLAIMED = "Unclaimed"
+GroupKind = Literal["person", "unclaimed", "category"]
+UNCLAIMED_LABEL = "Unclaimed"
 NO_CATEGORY = "other"
+
+
+@dataclass(frozen=True)
+class Bringer:
+    user_id: str
+    display_name: str
+    quantity: int
 
 
 @dataclass(frozen=True)
 class ShoppingLine:
     item_id: str
     name: str
-    quantity: int  # units in THIS line (a person's share, or what's still unclaimed)
+    quantity: int  # units in THIS line (a person's share, what's unclaimed, or the item)
     unit: str | None
     status: ItemStatus
     est_cost_minor: int | None  # estimate for this line's units; None = unknown
-    bringers: list[str]  # e.g. ["Dana x1", "Alex x2"] (category view)
-    contains: labels.Labels  # e.g. {ALCOHOL}: decides who shares the cost (M4)
+    bringers: list[Bringer]  # category view: who brings the item
+    contains: labels.Labels
 
 
 @dataclass
 class ShoppingGroup:
-    label: str  # a person's name, "Unclaimed", or a category
+    kind: GroupKind
+    label: str  # display name, "Unclaimed", or the category
+    user_id: str | None = None  # set for kind="person"
     lines: list[ShoppingLine] = field(default_factory=list)
 
     @property
@@ -58,45 +70,49 @@ class ShoppingList:
     groups: list[ShoppingGroup]
     est_total_minor: int
     unknown_costs: int  # lines without an estimate (not counted in the totals)
+    open_items: int  # items that still need someone (whatever the grouping)
 
 
 @dataclass(frozen=True)
 class _ItemClaims:
     item: Item
-    claims: list[tuple[str, int]]  # (display name, quantity), in claim order
+    bringers: list[Bringer]  # in claim order
+
+    @property
+    def claimed(self) -> int:
+        return sum(b.quantity for b in self.bringers)
+
+    @property
+    def status(self) -> ItemStatus:
+        return derive_status(self.item.quantity, self.claimed, self.item.done_at)
+
+    @property
+    def remaining(self) -> int:
+        return 0 if self.status == "done" else max(self.item.quantity - self.claimed, 0)
 
     @property
     def contains(self) -> labels.Labels:
         return labels.from_db(self.item.contains)
 
-    @property
-    def claimed(self) -> int:
-        return sum(q for _, q in self.claims)
+    def costs(self, parts: list[int]) -> list[int | None]:
+        """The estimate split over `parts` (unit counts)."""
+        est = self.item.est_cost_minor
+        if est is None:
+            return [None] * len(parts)
+        return list(split_by_weights(est, parts))
 
-    @property
-    def status(self) -> ItemStatus:
-        if self.item.done_at is not None:
-            return "done"
-        if self.claimed >= self.item.quantity:
-            return "claimed"
-        return "partly_claimed" if self.claimed > 0 else "open"
-
-
-def _split_cost(est: int | None, item_quantity: int, parts: list[int]) -> list[int | None]:
-    """Split an item's estimate over `parts` (unit counts summing to item_quantity).
-    Floor each share; the last share takes the leftover, so shares sum to `est`."""
-    if est is None:
-        return [None] * len(parts)
-    shares = [est * part // item_quantity for part in parts]
-    shares[-1] += est - sum(shares)
-    return list(shares)
+    def line(self, quantity: int, cost: int | None, bringers: list[Bringer]) -> ShoppingLine:
+        item = self.item
+        return ShoppingLine(
+            item.id, item.name, quantity, item.unit, self.status, cost, bringers, self.contains
+        )
 
 
 def _load(session: Session, event_id: str) -> list[_ItemClaims]:
     items = session.exec(
         select(Item).where(Item.event_id == event_id).order_by(col(Item.created_at), col(Item.id))
     ).all()
-    claims: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    bringers: dict[str, list[Bringer]] = defaultdict(list)
     rows = session.exec(
         select(Claim, User)
         .join(User, col(User.id) == col(Claim.user_id))
@@ -105,8 +121,8 @@ def _load(session: Session, event_id: str) -> list[_ItemClaims]:
         .order_by(col(Claim.created_at), col(Claim.user_id))
     ).all()
     for claim, user in rows:
-        claims[claim.item_id].append((user.display_name, claim.quantity))
-    return [_ItemClaims(item, claims[item.id]) for item in items]
+        bringers[claim.item_id].append(Bringer(user.id, user.display_name, claim.quantity))
+    return [_ItemClaims(item, bringers[item.id]) for item in items]
 
 
 def shopping_list(
@@ -121,16 +137,22 @@ def shopping_list(
 
     group_by="assignee": one group per person with what they bring, plus "Unclaimed".
     group_by="category": one group per category, each line saying who brings it.
-    only_open=True: only what still needs someone (unclaimed units; nothing done).
+    only_open=True: only what still needs someone - the unclaimed units of items that
+    aren't done, in BOTH views.
     """
     if group_by not in ("assignee", "category"):
         raise InvalidInput("group_by must be 'assignee' or 'category'.")
     event, _ = require_member(session, event_id, actor_id)
     loaded = _load(session, event_id)
+    open_items = sum(1 for ic in loaded if ic.remaining > 0)
     if only_open:
-        loaded = [ic for ic in loaded if ic.status in ("open", "partly_claimed")]
+        loaded = [ic for ic in loaded if ic.remaining > 0]
 
-    groups = _by_assignee(loaded, only_open) if group_by == "assignee" else _by_category(loaded)
+    groups = (
+        _by_assignee(loaded, only_open)
+        if group_by == "assignee"
+        else _by_category(loaded, only_open)
+    )
     return ShoppingList(
         event_id=event_id,
         currency=event.currency,
@@ -138,53 +160,43 @@ def shopping_list(
         groups=groups,
         est_total_minor=sum(g.est_total_minor for g in groups),
         unknown_costs=sum(g.unknown_costs for g in groups),
+        open_items=open_items,
     )
 
 
 def _by_assignee(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGroup]:
     people: dict[str, ShoppingGroup] = {}
-    unclaimed = ShoppingGroup(UNCLAIMED)
+    unclaimed = ShoppingGroup(kind="unclaimed", label=UNCLAIMED_LABEL)
     for ic in loaded:
-        item = ic.item
-        remaining = max(item.quantity - ic.claimed, 0)
         # The item's units: each claim in order, then what's still unclaimed.
-        parts = [quantity for _, quantity in ic.claims] + ([remaining] if remaining else [])
-        costs = _split_cost(item.est_cost_minor, item.quantity, parts)
+        parts = [b.quantity for b in ic.bringers] + ([ic.remaining] if ic.remaining else [])
+        costs = ic.costs(parts)
         if not only_open:
-            # zip stops at the claims; the extra last cost (if any) is the unclaimed share.
-            for (name, quantity), cost in zip(ic.claims, costs, strict=False):
-                people.setdefault(name, ShoppingGroup(name)).lines.append(
-                    ShoppingLine(
-                        item.id, item.name, quantity, item.unit, ic.status, cost, [], ic.contains
-                    )
+            for bringer, cost in zip(ic.bringers, costs, strict=False):
+                group = people.setdefault(
+                    bringer.user_id,
+                    ShoppingGroup(
+                        kind="person", label=bringer.display_name, user_id=bringer.user_id
+                    ),
                 )
-        if remaining:
-            unclaimed.lines.append(
-                ShoppingLine(
-                    item.id, item.name, remaining, item.unit, ic.status, costs[-1], [], ic.contains
-                )
-            )
-    groups = [people[name] for name in sorted(people, key=str.casefold)]
+                group.lines.append(ic.line(bringer.quantity, cost, []))
+        if ic.remaining:
+            unclaimed.lines.append(ic.line(ic.remaining, costs[-1], []))
+    groups = sorted(people.values(), key=lambda g: (g.label.casefold(), g.user_id or ""))
     return groups + ([unclaimed] if unclaimed.lines else [])
 
 
-def _by_category(loaded: list[_ItemClaims]) -> list[ShoppingGroup]:
+def _by_category(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGroup]:
     categories: dict[str, ShoppingGroup] = {}
     for ic in loaded:
-        item = ic.item
-        label = item.category or NO_CATEGORY
-        categories.setdefault(label, ShoppingGroup(label)).lines.append(
-            ShoppingLine(
-                item.id,
-                item.name,
-                item.quantity,
-                item.unit,
-                ic.status,
-                item.est_cost_minor,
-                [f"{name} x{quantity}" for name, quantity in ic.claims],
-                ic.contains,
-            )
-        )
+        label = ic.item.category or NO_CATEGORY
+        group = categories.setdefault(label, ShoppingGroup(kind="category", label=label))
+        if only_open:
+            # Same meaning as the assignee view: only the unclaimed units and their cost.
+            parts = [b.quantity for b in ic.bringers] + [ic.remaining]
+            group.lines.append(ic.line(ic.remaining, ic.costs(parts)[-1], ic.bringers))
+        else:
+            group.lines.append(ic.line(ic.item.quantity, ic.item.est_cost_minor, ic.bringers))
     order = sorted((c for c in categories if c != NO_CATEGORY), key=str.casefold)
     return [categories[c] for c in order] + (
         [categories[NO_CATEGORY]] if NO_CATEGORY in categories else []

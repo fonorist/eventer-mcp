@@ -152,6 +152,15 @@ split only among members who consume it (wine without non-drinkers, meat without
 `split_among` / `exclude` override. The model translates plain language into labels; the server applies the rule.
 `mark_item_done(item_id, paid=…)` records the actual price as an expense linked to the item.
 
+Items (decided 2026-11-30, after the M2 review):
+- `claim_item(quantity=N)` SETS the caller's total (safe to retry; smaller = reduce; 0 = drop).
+- "Done": someone bringing it can mark it done only when fully claimed. The host can close it anyway: unclaimed
+  units are dropped ("we needed less"); if nobody claimed it, the host brought it. The host can reopen it
+  (`reopen_item`). While done, claims and quantity are frozen; removing a guest keeps their claims on done items.
+- Item label "pork" also counts as "meat" (items only: a vegetarian never pays for bacon; someone avoiding only pork
+  still pays for beef). `excludes` stays visible to all members.
+- Moving the event date later extends still-valid invites to cover the new date (never shortens).
+
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").
 

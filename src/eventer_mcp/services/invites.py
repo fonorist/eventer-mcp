@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import or_, update
-from sqlmodel import Session, col
+from sqlmodel import Session, col, select
 
 from eventer_mcp import ids, labels
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
@@ -28,6 +28,18 @@ def default_expiry(event_date: date) -> datetime:
     at_least = now + timedelta(days=DEFAULT_EXPIRY_DAYS)
     at_most = now + timedelta(days=MAX_EXPIRY_DAYS)
     return min(max(after_event, at_least), at_most)
+
+
+def extend_invites_for_new_date(session: Session, event_id: str, new_date: date) -> None:
+    """The event moved: stretch every still-valid invite so it covers the new date.
+    Never shortens one, and never touches expired invites (the host made those end)."""
+    now = utcnow()
+    target = default_expiry(new_date)
+    for invite in session.exec(select(Invite).where(Invite.event_id == event_id)).all():
+        if now < invite.expires_at < target:
+            invite.expires_at = target
+            session.add(invite)
+    session.flush()
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from eventer_mcp.db import init_db, make_engine, session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Invite, Role, utcnow
 from eventer_mcp.services import invites
-from eventer_mcp.services.events import create_event, list_my_events
+from eventer_mcp.services.events import create_event, list_my_events, update_event
 from eventer_mcp.services.guests import remove_guest
 from eventer_mcp.services.users import create_user
 
@@ -303,3 +303,39 @@ def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> Non
         # Act + Assert
         with pytest.raises(Conflict, match="used up"):
             invites.join_event(alex_session, alex, code)
+
+
+def test_moving_the_event_later_extends_active_invites(session: Session, new_user: NewUser) -> None:
+    # Arrange - invite made for a party in 31 days
+    george = new_user("George")
+    event_id = _event_in(session, george, days=31)
+    invite = invites.create_invite(session, george, event_id).invite
+    new_date = (utcnow() + timedelta(days=60)).date()
+
+    # Act
+    update_event(session, george, event_id, event_date=new_date.isoformat())
+
+    # Assert - still valid through the day after the NEW date
+    assert invite.expires_at.date() == new_date + timedelta(days=2)
+
+
+def test_moving_the_event_never_shortens_or_revives_invites(
+    session: Session, new_user: NewUser
+) -> None:
+    # Arrange - one long invite, one already expired
+    george = new_user("George")
+    event_id = _event_in(session, george, days=31)
+    long_one = invites.create_invite(session, george, event_id, expires_in_days=300).invite
+    expired = invites.create_invite(session, george, event_id, expires_in_days=1).invite
+    expired.expires_at = utcnow() - timedelta(days=1)
+    session.add(expired)
+    session.flush()
+    long_before, expired_before = long_one.expires_at, expired.expires_at
+
+    # Act
+    update_event(
+        session, george, event_id, event_date=(utcnow() + timedelta(days=40)).date().isoformat()
+    )
+
+    # Assert
+    assert (long_one.expires_at, expired.expires_at) == (long_before, expired_before)

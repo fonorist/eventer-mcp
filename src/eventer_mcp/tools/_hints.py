@@ -28,8 +28,3 @@ IDEMPOTENT_ADD = ToolAnnotations(
 REMOVES = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
 )
-
-# Shared help text for consumption labels (see labels.py).
-LABELS_HELP = (
-    "Consumption labels from: meat, fish, pork, alcohol, dairy. Used for fair cost splitting."
-)

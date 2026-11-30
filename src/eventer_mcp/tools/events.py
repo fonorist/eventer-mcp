@@ -17,7 +17,6 @@ from eventer_mcp.services import events, guests, invites
 from eventer_mcp.tools._hints import (
     ADDITIVE,
     IDEMPOTENT_ADD,
-    LABELS_HELP,
     OVERWRITES,
     READ_ONLY,
     REMOVES,
@@ -177,7 +176,7 @@ def register(mcp: MCPServer) -> None:
         excludes: Annotated[
             list[str] | None,
             Field(
-                description=f"What you don't consume. {LABELS_HELP} e.g. vegetarian: "
+                description=f"What you don't consume. {labels.HELP} e.g. vegetarian: "
                 "['meat','fish','pork']; doesn't drink: ['alcohol']"
             ),
         ] = None,
@@ -241,7 +240,7 @@ def register(mcp: MCPServer) -> None:
         ] = None,
         excludes: Annotated[
             list[str] | None,
-            Field(description=f"What you don't consume. {LABELS_HELP} [] clears it."),
+            Field(description=f"What you don't consume. {labels.HELP} [] clears it."),
         ] = None,
     ) -> schemas.MembershipResult:
         """Change YOUR dietary needs, what you don't consume, or notes for one event."""
