@@ -184,7 +184,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 - [x] **3.1 Draw algorithm.** `algorithms/santa.py` (pure, seedable): `draw_circle(participants, exclusions, rng)` → ONE circle, no self, no excluded pair (symmetric), `NoValidAssignment` on impossible input (fast checks + search budget, never hangs); `remove_from_circle` (only the leaver's giver changes; else ~3-person fix; else NoValidAssignment) and `insert_into_circle` (only one giver changes). ✅ unit + hypothesis: one cycle covering everyone, no self, no exclusions, same seed → same result, repairs change as few targets as promised.
 - [x] **3.2 Santa services.** Models; `santa_setup`, `set_taking_part` (opt out/in), `set_wishlist`, `santa_draw`, `santa_reset(confirm)`, `santa_status`, `my_santa_target`; join/remove hooks repair the circle. ✅ 33 tests incl. draw twice refused; mutation-checked (skipping a repair fails 2 tests).
-- [ ] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)*
+- [ ] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)* — **Service level done** (`tests/services/test_santa_privacy.py`: draw two different circles, everything everyone sees must be identical; 3 planted leaks all caught). Tick after the same check runs over the MCP tools in 3.4.
 - [ ] **3.4 Tools + e2e.** `tools/santa.py`. ✅ scenario 6 in Claude Desktop.
 
 ### M4 — Expenses & settle-up (3 sessions, → Dec 8)
