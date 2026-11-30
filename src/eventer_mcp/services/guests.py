@@ -9,6 +9,7 @@ from eventer_mcp.errors import InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, MEMBER_NOTES_MAX, Membership, RemovedGuest, Role, User
 from eventer_mcp.services._perms import get_membership, require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text
+from eventer_mcp.services.items import delete_claims_of_user
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
 
     FINAL in v1: the guest goes on the event's removed list, so join_event refuses them
     with any invite code, and there is no way to undo it (see PLAN "maybe later").
+    Their item claims are dropped, so those items show as open again.
     The host can't remove themselves.
     Later milestones must also clean up the guest's claims and Santa entry here.
     """
@@ -88,6 +90,7 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
         raise NotFound(f"No guest '{user_id}' in this event. Use list_guests to see who's in.")
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
+    delete_claims_of_user(session, event_id, user_id)
     session.delete(membership)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()

@@ -27,6 +27,9 @@ LOCATION_MAX = 200
 EVENT_NOTES_MAX = 2000
 DIETARY_MAX = 200
 MEMBER_NOTES_MAX = 500
+ITEM_NAME_MAX = 100
+UNIT_MAX = 20
+CATEGORY_MAX = 40
 INVITE_CODE_MAX = 12
 
 
@@ -172,3 +175,39 @@ class RemovedGuest(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     user_id: str = Field(foreign_key="user.id", primary_key=True)
     removed_at: datetime = _timestamp()
+
+
+class Item(SQLModel, table=True):
+    """Something the event needs: "wine x2 bottles", "salad", "plates".
+
+    Its state is DERIVED, never stored twice: claimed = sum of its claims,
+    done = done_at is set. (Same lesson as the host: one source of truth.)
+    """
+
+    __table_args__ = (CheckConstraint("quantity >= 1", name="item_quantity_positive"),)
+
+    id: str = Field(default_factory=lambda: ids.new_id(ids.ITEM), primary_key=True)
+    event_id: str = Field(foreign_key="event.id", index=True)
+    name: str = Field(max_length=ITEM_NAME_MAX)
+    quantity: int = Field(default=1)
+    unit: str | None = Field(default=None, max_length=UNIT_MAX)  # "bottles", "kg"
+    category: str | None = Field(default=None, max_length=CATEGORY_MAX)  # "drinks"
+    # Estimated cost for the WHOLE quantity, in minor units. None = unknown.
+    est_cost_minor: int | None = Field(default=None, sa_type=BigInteger)
+    created_by: str = Field(foreign_key="user.id")
+    created_at: datetime = _timestamp()
+    # Bumped by every claim change. Updating it is also how a claim takes the item's
+    # write lock first, so two people can't both take the last unit (services/items.py).
+    updated_at: datetime = _timestamp()
+    done_at: datetime | None = Field(default=None, sa_type=UTCDateTime)  # bought/brought
+
+
+class Claim(SQLModel, table=True):
+    """ "I'll bring N of this item." One row per (item, user); partial claims allowed."""
+
+    __table_args__ = (CheckConstraint("quantity >= 1", name="claim_quantity_positive"),)
+
+    item_id: str = Field(foreign_key="item.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True, index=True)
+    quantity: int
+    created_at: datetime = _timestamp()

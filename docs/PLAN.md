@@ -142,14 +142,14 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package — stricter than services/algorithms only). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
 - [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
-### M1 — Events, identity, invites (3 sessions, → Nov 28)
+### M1 — Events, identity, invites (3 sessions, → Nov 28) ✅ done Nov 30 (PR #1 merged)
 
 - [x] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
 - [x] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
 - [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [x] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
-- [ ] **1.6 Tools** (≈1.5–2 h; can split into A + B).
+- [x] **1.6 Tools** (≈1.5–2 h; can split into A + B).
   - [x] **1.6a Tools + tests** (≈1 h).
     - `schemas.py`: Pydantic output models for the 9 tools (built *inside* the transaction).
     - `tools/events.py`: `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event`, `list_guests`, `update_my_membership`, `remove_guest`.
@@ -158,14 +158,14 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
     - Errors: `DomainError` → `ToolError` with the same message; raw `IntegrityError` (e.g. two simultaneous joins) → Conflict "please try again".
     - e2e tests (in-memory `Client`, `identity.override` for two users): scenario 1–2 flow, permission errors reach the model as `is_error`, annotations present.
     - ✅ all checks green; reviewed and committed.
-  - [ ] **1.6b Claude Desktop + merge** (≈45 min).
+  - [x] **1.6b Claude Desktop + merge** (≈45 min).
     - Delete local DB; `user create` George + Dana; two config entries `eventer-host` / `eventer-dana` with their `EVENTER_TOKEN`s.
     - Run scenarios 1–2 for real; fix tool descriptions/messages Claude misreads.
     - ✅ scenarios 1–2 work; PR `m1-events` → `main` green on Ubuntu + Windows; merged = **M1 done**.
 
 ### M2 — Items & shopping list (2 sessions, → Dec 1)
 
-- [ ] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
+- [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
 - [ ] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
 - [ ] **2.3 Tools + e2e.** `tools/items.py`. ✅ scenarios 3–4 in Claude Desktop.
 
