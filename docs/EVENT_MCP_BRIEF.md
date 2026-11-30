@@ -128,11 +128,12 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `reopen_item(item_id)` | host | undo done; drops removed guests' claims; dropped units stay dropped |
 | | `delete_item(item_id)` | creator or host | destructive; refused while done (reopen first) |
 | | `shopping_list(event_id, group_by="assignee"\|"category", only_open?)` | member | totals of est. cost |
-| Santa | `santa_setup(event_id, budget?, participants?, exclusions?)` | host | default participants = all members |
+| Santa | `santa_setup(event_id, budget?, exclusions?)` | host | optional per event; everyone in by default; exclusions = user-id pairs, locked after the draw |
 | | `santa_draw(event_id)` | host | refuses if already drawn unless `santa_reset(confirm=True)` first |
 | | `santa_reset(event_id, confirm)` | host | destructive |
 | | `my_santa_target(event_id)` | participant | ONLY caller's own receiver + their wishlist |
-| | `set_wishlist(event_id, text)` | participant | |
+| | `set_santa_wishlist(event_id, wishlist)` | member | optional; '' removes it; only your Santa sees it |
+| | `set_santa_participation(event_id, take_part)` | member | opt out / back in; after the draw the circle is repaired |
 | | `santa_status(event_id)` | member | drawn yes/no, participant count — never pairs |
 | Expenses | `add_expense(event_id, amount, description, split_among?, exclude?)` | member | payer = caller; default split = all members |
 | | `list_expenses(event_id)` | member | |

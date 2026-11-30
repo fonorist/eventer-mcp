@@ -83,14 +83,20 @@ def update_my_membership(
     return membership
 
 
-def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> str:
-    """Remove a guest from the event (host only). Returns the guest's display name.
+@dataclass(frozen=True)
+class Removal:
+    name: str  # the removed guest's display name
+    santa_redraw_needed: bool  # True = the Santa circle couldn't be repaired: draw cleared
+
+
+def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> Removal:
+    """Remove a guest from the event (host only).
 
     FINAL in v1: the guest goes on the event's removed list, so join_event refuses them
     with any invite code, and there is no way to undo it (see PLAN "maybe later").
     Their item claims are dropped, so those items show as open again.
+    Their Secret Santa entry goes too; the circle is repaired around them.
     The host can't remove themselves.
-    Later milestones must also clean up the guest's claims and Santa entry here.
     """
     require_host(session, event_id, actor_id)
     if user_id == actor_id:
@@ -101,8 +107,8 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
     delete_claims_of_user(session, event_id, user_id)
-    on_member_removed(session, event_id, user_id)  # repairs the Santa circle if needed
+    repaired = on_member_removed(session, event_id, user_id)  # Santa circle repair
     session.delete(membership)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()
-    return name
+    return Removal(name=name, santa_redraw_needed=not repaired)

@@ -270,7 +270,13 @@ def register(mcp: MCPServer) -> None:
         """
 
         def action(session: Session, actor_id: str) -> schemas.DoneResult:
-            name = guests.remove_guest(session, actor_id, event_id, user_id)
-            return schemas.DoneResult(summary=f"Removed {name} from the event.")
+            removal = guests.remove_guest(session, actor_id, event_id, user_id)
+            summary = f"Removed {removal.name} from the event."
+            if removal.santa_redraw_needed:
+                summary += (
+                    " The Secret Santa circle couldn't be repaired without them, so the draw"
+                    " was cleared - run santa_draw again."
+                )
+            return schemas.DoneResult(summary=summary)
 
         return run_tool(action)
