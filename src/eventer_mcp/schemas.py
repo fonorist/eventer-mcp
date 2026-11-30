@@ -6,11 +6,17 @@ transaction (tools/_run.py), so nothing is read after the session closes.
 """
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
+
+if TYPE_CHECKING:  # only for type hints: avoids importing services into the schema module
+    from eventer_mcp.services.items import ItemView
+    from eventer_mcp.services.shopping import ShoppingList
 
 
 class EventOut(BaseModel):
@@ -37,6 +43,7 @@ class GuestOut(BaseModel):
     display_name: str
     role: Role
     dietary: str | None
+    excludes: list[str]  # labels they don't consume (fair splitting)
     notes: str | None  # only shown to the host and to the guest themselves
 
 
@@ -80,6 +87,7 @@ class MembershipResult(BaseModel):
     summary: str
     event_id: str
     dietary: str | None
+    excludes: list[str]
     notes: str | None
 
 
@@ -119,4 +127,133 @@ def invite_result(invite: Invite, event_title: str) -> InviteResult:
         event_id=invite.event_id,
         expires_at=expires,
         max_uses=invite.max_uses,
+    )
+
+
+# --- items & shopping list ---------------------------------------------------------
+
+
+class ClaimOut(BaseModel):
+    user_id: str
+    display_name: str
+    quantity: int
+
+
+class ItemOut(BaseModel):
+    id: str
+    name: str
+    quantity: int
+    unit: str | None
+    category: str | None
+    est_cost: str | None  # formatted estimate for the whole quantity, e.g. "₪120.00"
+    est_cost_minor: int | None
+    contains: list[str]  # consumption labels, e.g. ["alcohol"]
+    status: str  # open | partly_claimed | claimed | done
+    claimed: int
+    remaining: int
+    claims: list[ClaimOut]
+
+
+class ItemResult(BaseModel):
+    summary: str
+    item: ItemOut
+
+
+class AddItemResult(BaseModel):
+    summary: str
+    item: ItemOut
+    same_name_item_ids: list[str]  # already on the list with the same name
+
+
+class ShoppingLineOut(BaseModel):
+    item_id: str
+    name: str
+    quantity: int
+    unit: str | None
+    status: str
+    est_cost: str | None
+    contains: list[str]
+    bringers: list[str]  # category view: e.g. ["Dana x1"]
+
+
+class ShoppingGroupOut(BaseModel):
+    label: str  # person, "Unclaimed", or category
+    lines: list[ShoppingLineOut]
+    est_total: str
+    unknown_costs: int
+
+
+class ShoppingListResult(BaseModel):
+    summary: str
+    group_by: str
+    currency: str
+    groups: list[ShoppingGroupOut]
+    est_total: str
+    est_total_minor: int
+    unknown_costs: int
+
+
+def _money(minor: int | None, currency: str) -> str | None:
+    return None if minor is None else format_amount(minor, currency)
+
+
+def item_out(view: "ItemView") -> ItemOut:
+    item = view.item
+    return ItemOut(
+        id=item.id,
+        name=item.name,
+        quantity=item.quantity,
+        unit=item.unit,
+        category=item.category,
+        est_cost=_money(item.est_cost_minor, view.currency),
+        est_cost_minor=item.est_cost_minor,
+        contains=labels.as_list(view.contains),
+        status=view.status,
+        claimed=view.claimed,
+        remaining=view.remaining,
+        claims=[
+            ClaimOut(user_id=c.user_id, display_name=c.display_name, quantity=c.quantity)
+            for c in view.claims
+        ],
+    )
+
+
+def shopping_list_result(result: "ShoppingList") -> ShoppingListResult:
+    cur = result.currency
+    groups = [
+        ShoppingGroupOut(
+            label=g.label,
+            lines=[
+                ShoppingLineOut(
+                    item_id=line.item_id,
+                    name=line.name,
+                    quantity=line.quantity,
+                    unit=line.unit,
+                    status=line.status,
+                    est_cost=_money(line.est_cost_minor, cur),
+                    contains=labels.as_list(line.contains),
+                    bringers=line.bringers,
+                )
+                for line in g.lines
+            ],
+            est_total=format_amount(g.est_total_minor, cur),
+            unknown_costs=g.unknown_costs,
+        )
+        for g in result.groups
+    ]
+    unclaimed = next((g for g in result.groups if g.label == "Unclaimed"), None)
+    parts = [f"Estimated total {format_amount(result.est_total_minor, cur)}"]
+    if result.unknown_costs:
+        parts.append(f"{result.unknown_costs} line(s) without an estimate")
+    if unclaimed:
+        parts.append(f"{len(unclaimed.lines)} item(s) still need someone")
+    summary = "The list is empty." if not groups else "; ".join(parts) + "."
+    return ShoppingListResult(
+        summary=summary,
+        group_by=result.group_by,
+        currency=cur,
+        groups=groups,
+        est_total=format_amount(result.est_total_minor, cur),
+        est_total_minor=result.est_total_minor,
+        unknown_costs=result.unknown_costs,
     )

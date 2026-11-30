@@ -5,6 +5,7 @@ from datetime import datetime
 
 from sqlmodel import Session, col, select
 
+from eventer_mcp import labels
 from eventer_mcp.errors import InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, MEMBER_NOTES_MAX, Membership, RemovedGuest, Role, User
 from eventer_mcp.services._perms import get_membership, require_host, require_member
@@ -18,6 +19,7 @@ class Guest:
     display_name: str
     role: Role
     dietary: str | None  # visible to every member: needed to plan food
+    excludes: labels.Labels  # what they don't consume (fair splitting); visible to members
     notes: str | None  # only filled in for the host and for the guest themselves
     joined_at: datetime
 
@@ -43,6 +45,7 @@ def list_guests(session: Session, actor_id: str, event_id: str) -> list[Guest]:
             display_name=user.display_name,
             role=membership.role,
             dietary=membership.dietary,
+            excludes=labels.from_db(membership.excludes),
             notes=membership.notes if i_am_host or user.id == actor_id else None,
             joined_at=membership.joined_at,
         )
@@ -59,11 +62,17 @@ def update_my_membership(
     *,
     dietary: str | None = None,
     notes: str | None = None,
+    excludes: list[str] | None = None,
 ) -> Membership:
-    """Change MY details for this event. None = unchanged, "" = clear."""
+    """Change MY details for this event. None = unchanged, "" / [] = clear.
+
+    `excludes`: labels I don't consume, e.g. ["meat", "fish", "pork"] (labels.py).
+    """
     _, membership = require_member(session, event_id, actor_id)
-    if dietary is None and notes is None:
-        raise InvalidInput("Nothing to update. Pass dietary and/or notes.")
+    if dietary is None and notes is None and excludes is None:
+        raise InvalidInput("Nothing to update. Pass dietary, notes and/or excludes.")
+    if excludes is not None:
+        membership.excludes = labels.to_db(labels.parse_labels(excludes))
     if dietary is not None:
         membership.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
     if notes is not None:

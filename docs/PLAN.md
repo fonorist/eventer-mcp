@@ -167,7 +167,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 - [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
 - [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
-- [ ] **2.3 Labels, update_item, tools + e2e.**
+- [x] **2.3 Labels, update_item, tools + e2e.** (Claude Desktop check still open)
   - Consumption labels (fixed list: `meat`, `fish`, `pork`, `alcohol`, `dairy`): `Item.contains` (set by whoever adds/updates the item; the model suggests them, e.g. wine → alcohol) and `Membership.excludes` (set via `join_event` / `update_my_membership`; e.g. vegetarian → meat, fish, pork). Free-text `dietary` stays for details. Unknown labels refused with the list.
   - `update_item` (creator or host): name, quantity (not below what's claimed), unit, category, estimate, labels.
   - `tools/items.py`: `add_item`, `update_item`, `claim_item`, `unclaim_item`, `mark_item_done`, `delete_item`, `shopping_list`. Lines show labels.

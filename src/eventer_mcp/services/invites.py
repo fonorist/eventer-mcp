@@ -6,7 +6,7 @@ from datetime import timedelta
 from sqlalchemy import or_, update
 from sqlmodel import Session, col
 
-from eventer_mcp import ids
+from eventer_mcp import ids, labels
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
 from eventer_mcp.services._perms import get_membership, require_host
@@ -77,6 +77,7 @@ def join_event(
     invite_code: str,
     *,
     dietary: str | None = None,
+    excludes: list[str] | None = None,
 ) -> JoinOutcome:
     """Join the event behind `invite_code` as a guest.
 
@@ -98,10 +99,14 @@ def join_event(
     if session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id}) is not None:
         raise Forbidden("The host removed you from this event, so you can't rejoin it.")
 
+    parsed_excludes = None if excludes is None else labels.to_db(labels.parse_labels(excludes))
     existing = get_membership(session, event.id, actor_id)
     if existing is not None:
-        if dietary is not None:
-            existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
+        if dietary is not None or parsed_excludes is not None:
+            if dietary is not None:
+                existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
+            if parsed_excludes is not None:
+                existing.excludes = parsed_excludes
             session.add(existing)
             session.flush()
         return JoinOutcome(event=event, membership=existing, already_member=True)
@@ -115,6 +120,7 @@ def join_event(
         user_id=actor_id,
         role=Role.GUEST,
         dietary=clean_optional_text(dietary, "Dietary", DIETARY_MAX),
+        excludes=parsed_excludes or "",
     )
     session.add(membership)
     session.flush()

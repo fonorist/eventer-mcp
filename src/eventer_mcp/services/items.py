@@ -16,12 +16,14 @@ from typing import Literal
 from sqlalchemy import update
 from sqlmodel import Session, col, func, select
 
+from eventer_mcp import labels
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import (
     CATEGORY_MAX,
     ITEM_NAME_MAX,
     UNIT_MAX,
     Claim,
+    Event,
     Item,
     Membership,
     Role,
@@ -53,6 +55,8 @@ class ItemView:
     claimed: int
     remaining: int
     status: ItemStatus
+    contains: labels.Labels
+    currency: str  # the event's currency, for showing the estimate
 
 
 @dataclass(frozen=True)
@@ -128,6 +132,8 @@ def item_view(session: Session, item: Item) -> ItemView:
         claimed=claimed,
         remaining=max(item.quantity - claimed, 0),
         status=status,
+        contains=labels.from_db(item.contains),
+        currency=event.currency if (event := session.get(Event, item.event_id)) else "ILS",
     )
 
 
@@ -148,8 +154,12 @@ def add_item(
     unit: str | None = None,
     category: str | None = None,
     est_cost: AmountInput | None = None,
+    contains: list[str] | None = None,
 ) -> AddedItem:
-    """Add an item to the event's list (any member)."""
+    """Add an item to the event's list (any member).
+
+    `contains`: consumption labels, e.g. ["alcohol"] for wine (labels.py).
+    """
     require_member(session, event_id, actor_id)
     clean_name = clean_text(name, "Item name", ITEM_NAME_MAX)
     clean_category = clean_optional_text(category, "Category", CATEGORY_MAX)
@@ -162,11 +172,61 @@ def add_item(
         # Lower-case so "Drinks" and "drinks" end up in the same shopping-list group.
         category=clean_category.lower() if clean_category else None,
         est_cost_minor=None if est_cost is None else parse_amount(est_cost, allow_zero=True),
+        contains=labels.to_db(labels.parse_labels(contains)),
         created_by=actor_id,
     )
     session.add(item)
     session.flush()
     return AddedItem(item=item, same_name=[i for i in existing if _same_name(i.name, clean_name)])
+
+
+def update_item(
+    session: Session,
+    actor_id: str,
+    item_id: str,
+    *,
+    name: str | None = None,
+    quantity: int | None = None,
+    unit: str | None = None,
+    category: str | None = None,
+    est_cost: AmountInput | None = None,
+    contains: list[str] | None = None,
+) -> ItemView:
+    """Change an item (whoever added it, or the host). None = unchanged.
+
+    unit/category: "" clears. contains: [] clears all labels. est_cost: "0" = free.
+    The quantity can't go below what's already claimed.
+    """
+    item, membership = _get_item(session, actor_id, item_id)
+    if item.created_by != actor_id and membership.role != Role.HOST:
+        raise Forbidden("Only the person who added this item, or the host, can change it.")
+    if all(v is None for v in (name, quantity, unit, category, est_cost, contains)):
+        raise InvalidInput("Nothing to update. Pass at least one field to change.")
+
+    if name is not None:
+        item.name = clean_text(name, "Item name", ITEM_NAME_MAX)
+    if quantity is not None:
+        _check_quantity(quantity)
+        _lock_item(session, item.id)  # same lock as claims: the claimed total can't move
+        claimed = claimed_total(session, item.id)
+        if quantity < claimed:
+            raise Conflict(
+                f"{claimed} of '{item.name}' are already claimed; quantity can't go lower."
+            )
+        item.quantity = quantity
+    if unit is not None:
+        item.unit = clean_optional_text(unit, "Unit", UNIT_MAX)
+    if category is not None:
+        cleaned = clean_optional_text(category, "Category", CATEGORY_MAX)
+        item.category = cleaned.lower() if cleaned else None
+    if est_cost is not None:
+        item.est_cost_minor = parse_amount(est_cost, allow_zero=True)
+    if contains is not None:
+        item.contains = labels.to_db(labels.parse_labels(contains))
+    session.add(item)
+    session.flush()
+    session.refresh(item)
+    return item_view(session, item)
 
 
 def claim_item(

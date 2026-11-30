@@ -30,6 +30,7 @@ MEMBER_NOTES_MAX = 500
 ITEM_NAME_MAX = 100
 UNIT_MAX = 20
 CATEGORY_MAX = 40
+LABELS_MAX = 200  # comma-separated labels, see labels.py
 INVITE_CODE_MAX = 12
 
 
@@ -163,6 +164,9 @@ class Membership(SQLModel, table=True):
     )
     # Dietary needs are visible to every member (needed to plan food).
     dietary: str | None = Field(default=None, max_length=DIETARY_MAX)  # e.g. "vegetarian"
+    # Labels this person doesn't consume, e.g. "fish,meat,pork" (labels.py). Used for
+    # fair splitting: they don't pay for items/expenses containing these.
+    excludes: str = Field(default="", max_length=LABELS_MAX)
     # Notes are visible only to the host and the guest themselves (see guests.py).
     notes: str | None = Field(default=None, max_length=MEMBER_NOTES_MAX)
     joined_at: datetime = _timestamp()
@@ -194,6 +198,8 @@ class Item(SQLModel, table=True):
     category: str | None = Field(default=None, max_length=CATEGORY_MAX)  # "drinks"
     # Estimated cost for the WHOLE quantity, in minor units. None = unknown.
     est_cost_minor: int | None = Field(default=None, sa_type=BigInteger)
+    # What it contains, e.g. "alcohol" (labels.py): who shares its cost depends on it.
+    contains: str = Field(default="", max_length=LABELS_MAX)
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
     # Bumped by every claim change. Updating it is also how a claim takes the item's

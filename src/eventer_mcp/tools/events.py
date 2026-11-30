@@ -8,13 +8,21 @@ the tool does and when to use it, because that's how the model chooses tools.
 from typing import Annotated
 
 from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlmodel import Session
 
-from eventer_mcp import schemas
+from eventer_mcp import labels, schemas
 from eventer_mcp.models import Role
 from eventer_mcp.services import events, guests, invites
+from eventer_mcp.tools._hints import (
+    ADDITIVE,
+    IDEMPOTENT_ADD,
+    LABELS_HELP,
+    OVERWRITES,
+    READ_ONLY,
+    REMOVES,
+    UPDATES_MINE,
+)
 from eventer_mcp.tools._run import run_tool
 
 # Shared parameter types: the descriptions go into the tool's input schema.
@@ -23,25 +31,6 @@ Amount = Annotated[
     str | float | None,
     Field(description="Amount like '1500' or '1,500.50' (dot for decimals). Omit for none."),
 ]
-
-READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
-# Adds something new; calling twice creates two things.
-ADDITIVE = ToolAnnotations(
-    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
-)
-# Overwrites existing values; calling twice with the same input changes nothing more.
-OVERWRITES = ToolAnnotations(
-    read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
-)
-# Changes only the caller's own, easily re-set details: not destructive, so clients don't
-# ask for confirmation on every dietary change.
-UPDATES_MINE = ToolAnnotations(
-    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
-)
-# Removes something for good; a second identical call fails (already gone).
-REMOVES = ToolAnnotations(
-    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
-)
 
 
 def register(mcp: MCPServer) -> None:
@@ -174,25 +163,30 @@ def register(mcp: MCPServer) -> None:
 
         return run_tool(action)
 
-    @mcp.tool(
-        title="Join event",
-        annotations=ToolAnnotations(
-            read_only_hint=False,
-            destructive_hint=False,
-            idempotent_hint=True,  # joining twice is harmless
-            open_world_hint=False,
-        ),
-    )
+    @mcp.tool(title="Join event", annotations=IDEMPOTENT_ADD)  # joining twice is harmless
     def join_event(
         invite_code: Annotated[str, Field(description="The code from the host, e.g. 'X7K2P9AB'")],
         dietary: Annotated[
             str | None, Field(description="e.g. 'vegetarian'. Visible to everyone in the event.")
         ] = None,
+        excludes: Annotated[
+            list[str] | None,
+            Field(
+                description=f"What you don't consume. {LABELS_HELP} e.g. vegetarian: "
+                "['meat','fish','pork']; doesn't drink: ['alcohol']"
+            ),
+        ] = None,
     ) -> schemas.JoinedEvent:
-        """Join an event with an invite code from its host."""
+        """Join an event with an invite code from its host.
+
+        If the user mentions what they don't eat or drink, pass it as `excludes` so they
+        aren't charged for those items later.
+        """
 
         def action(session: Session, actor_id: str) -> schemas.JoinedEvent:
-            result = invites.join_event(session, actor_id, invite_code, dietary=dietary)
+            result = invites.join_event(
+                session, actor_id, invite_code, dietary=dietary, excludes=excludes
+            )
             out = schemas.event_out(result.event, result.membership.role)
             summary = (
                 f"You're already in '{out.title}' ({out.date})."
@@ -220,6 +214,7 @@ def register(mcp: MCPServer) -> None:
                     display_name=g.display_name,
                     role=g.role,
                     dietary=g.dietary,
+                    excludes=labels.as_list(g.excludes),
                     notes=g.notes,
                 )
                 for g in people
@@ -239,17 +234,22 @@ def register(mcp: MCPServer) -> None:
         notes: Annotated[
             str | None, Field(description="Seen only by you and the host. '' clears it")
         ] = None,
+        excludes: Annotated[
+            list[str] | None,
+            Field(description=f"What you don't consume. {LABELS_HELP} [] clears it."),
+        ] = None,
     ) -> schemas.MembershipResult:
-        """Change YOUR dietary needs or notes for one event."""
+        """Change YOUR dietary needs, what you don't consume, or notes for one event."""
 
         def action(session: Session, actor_id: str) -> schemas.MembershipResult:
             m = guests.update_my_membership(
-                session, actor_id, event_id, dietary=dietary, notes=notes
+                session, actor_id, event_id, dietary=dietary, notes=notes, excludes=excludes
             )
             return schemas.MembershipResult(
                 summary="Your details for this event are updated.",
                 event_id=event_id,
                 dietary=m.dietary,
+                excludes=labels.as_list(labels.from_db(m.excludes)),
                 notes=m.notes,
             )
 

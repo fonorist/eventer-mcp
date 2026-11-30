@@ -13,6 +13,7 @@ from typing import Literal
 
 from sqlmodel import Session, col, select
 
+from eventer_mcp import labels
 from eventer_mcp.errors import InvalidInput
 from eventer_mcp.models import Claim, Item, User
 from eventer_mcp.services._perms import require_member
@@ -32,6 +33,7 @@ class ShoppingLine:
     status: ItemStatus
     est_cost_minor: int | None  # estimate for this line's units; None = unknown
     bringers: list[str]  # e.g. ["Dana x1", "Alex x2"] (category view)
+    contains: labels.Labels  # e.g. {ALCOHOL}: decides who shares the cost (M4)
 
 
 @dataclass
@@ -62,6 +64,10 @@ class ShoppingList:
 class _ItemClaims:
     item: Item
     claims: list[tuple[str, int]]  # (display name, quantity), in claim order
+
+    @property
+    def contains(self) -> labels.Labels:
+        return labels.from_db(self.item.contains)
 
     @property
     def claimed(self) -> int:
@@ -148,11 +154,15 @@ def _by_assignee(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGro
             # zip stops at the claims; the extra last cost (if any) is the unclaimed share.
             for (name, quantity), cost in zip(ic.claims, costs, strict=False):
                 people.setdefault(name, ShoppingGroup(name)).lines.append(
-                    ShoppingLine(item.id, item.name, quantity, item.unit, ic.status, cost, [])
+                    ShoppingLine(
+                        item.id, item.name, quantity, item.unit, ic.status, cost, [], ic.contains
+                    )
                 )
         if remaining:
             unclaimed.lines.append(
-                ShoppingLine(item.id, item.name, remaining, item.unit, ic.status, costs[-1], [])
+                ShoppingLine(
+                    item.id, item.name, remaining, item.unit, ic.status, costs[-1], [], ic.contains
+                )
             )
     groups = [people[name] for name in sorted(people, key=str.casefold)]
     return groups + ([unclaimed] if unclaimed.lines else [])
@@ -172,6 +182,7 @@ def _by_category(loaded: list[_ItemClaims]) -> list[ShoppingGroup]:
                 ic.status,
                 item.est_cost_minor,
                 [f"{name} x{quantity}" for name, quantity in ic.claims],
+                ic.contains,
             )
         )
     order = sorted((c for c in categories if c != NO_CATEGORY), key=str.casefold)
