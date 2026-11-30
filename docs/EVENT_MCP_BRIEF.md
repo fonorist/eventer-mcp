@@ -165,6 +165,10 @@ Items (decided 2026-11-30, after the M2 review):
 - Moving the event date later extends still-valid invites to cover the new date (never shortens).
 
 Secret Santa (decided 2026-11-30):
+- OPTIONAL per event: there is no Santa until the host sets it up (`santa_setup`). Without it, Santa tools answer
+  "Secret Santa isn't set up for this event" and nothing else changes.
+- Wishlists are optional for each person: anyone may write one or not. With none, their Santa sees
+  "no wishlist — surprise them". (No event-wide on/off switch.)
 - The draw is ONE BIG CIRCLE (A→B→C→…→A): no two people simply swap gifts. Exclusions (e.g. couples) are symmetric
   and always respected.
 - Everyone in the event takes part by default; each guest can opt out (or back in) themselves. Guests joining before
