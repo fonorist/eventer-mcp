@@ -5,12 +5,12 @@ import sqlite3
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import Engine
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlmodel import Session
 
 from eventer_mcp import runtime
 from eventer_mcp.config import Settings
-from eventer_mcp.tools._run import RETRY_MESSAGE, run_tool
+from eventer_mcp.tools._run import RETRY_MESSAGE, is_race, run_tool
 
 
 @pytest.fixture(autouse=True)
@@ -67,3 +67,35 @@ def test_other_operational_errors_are_not_hidden() -> None:
     # Act + Assert
     with pytest.raises(OperationalError):
         run_tool(action)
+
+
+class FakeDriverError(Exception):
+    """Like psycopg 3's errors: carries the Postgres SQLSTATE code in `.sqlstate`."""
+
+    def __init__(self, sqlstate: str) -> None:
+        super().__init__(f"postgres error {sqlstate}")
+        self.sqlstate = sqlstate
+
+
+@pytest.mark.parametrize(
+    ("kind", "sqlstate", "retryable"),
+    [
+        (IntegrityError, "23505", True),  # unique_violation: two identical inserts at once
+        (IntegrityError, "23503", False),  # foreign_key_violation: a bug
+        (IntegrityError, "23514", False),  # check_violation: a bug
+        (OperationalError, "40P01", True),  # deadlock_detected
+        (OperationalError, "40001", True),  # serialization_failure
+        (OperationalError, "57014", False),  # query_canceled
+    ],
+)
+def test_postgres_errors_are_classified_by_sqlstate(
+    kind: type[DBAPIError], sqlstate: str, retryable: bool
+) -> None:
+    # Arrange
+    error = kind("SQL ...", {}, FakeDriverError(sqlstate))  # type: ignore[call-arg]
+
+    # Act
+    result = is_race(error)
+
+    # Assert
+    assert result is retryable

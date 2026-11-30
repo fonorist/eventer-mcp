@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, TypeDecorator, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, TypeDecorator, false, text
 from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
@@ -27,6 +27,10 @@ LOCATION_MAX = 200
 EVENT_NOTES_MAX = 2000
 DIETARY_MAX = 200
 MEMBER_NOTES_MAX = 500
+ITEM_NAME_MAX = 100
+UNIT_MAX = 20
+CATEGORY_MAX = 40
+LABELS_MAX = 200  # comma-separated labels, see labels.py
 INVITE_CODE_MAX = 12
 
 
@@ -125,7 +129,10 @@ class Invite(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", index=True)
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
-    expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires (default 30 days)
+    expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires
+    # True = expiry was chosen automatically (covers the event), so moving the event
+    # later may extend it. False = the host chose it: never changed for them.
+    auto_expiry: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     max_uses: int | None = Field(default=None)  # None = unlimited
     uses: int = Field(default=0)
 
@@ -160,6 +167,12 @@ class Membership(SQLModel, table=True):
     )
     # Dietary needs are visible to every member (needed to plan food).
     dietary: str | None = Field(default=None, max_length=DIETARY_MAX)  # e.g. "vegetarian"
+    # Labels this person doesn't consume, e.g. "fish,meat,pork" (labels.py). Used for
+    # fair splitting: they don't pay for items/expenses containing these.
+    # server_default: an ALTER TABLE adding this column to existing rows fills in "" (M6).
+    excludes: str = Field(
+        default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
+    )
     # Notes are visible only to the host and the guest themselves (see guests.py).
     notes: str | None = Field(default=None, max_length=MEMBER_NOTES_MAX)
     joined_at: datetime = _timestamp()
@@ -172,3 +185,46 @@ class RemovedGuest(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     user_id: str = Field(foreign_key="user.id", primary_key=True)
     removed_at: datetime = _timestamp()
+
+
+class Item(SQLModel, table=True):
+    """Something the event needs: "wine x2 bottles", "salad", "plates".
+
+    Its state is DERIVED, never stored twice: claimed = sum of its claims,
+    done = done_at is set. (Same lesson as the host: one source of truth.)
+    """
+
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="item_quantity_positive"),
+        CheckConstraint("est_cost_minor >= 0", name="item_cost_not_negative"),
+    )
+
+    id: str = Field(default_factory=lambda: ids.new_id(ids.ITEM), primary_key=True)
+    event_id: str = Field(foreign_key="event.id", index=True)
+    name: str = Field(max_length=ITEM_NAME_MAX)
+    quantity: int = Field(default=1)
+    unit: str | None = Field(default=None, max_length=UNIT_MAX)  # "bottles", "kg"
+    category: str | None = Field(default=None, max_length=CATEGORY_MAX)  # "drinks"
+    # Estimated cost for the WHOLE quantity, in minor units. None = unknown.
+    est_cost_minor: int | None = Field(default=None, sa_type=BigInteger)
+    # What it contains, e.g. "alcohol" (labels.py): who shares its cost depends on it.
+    contains: str = Field(
+        default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
+    )
+    created_by: str = Field(foreign_key="user.id")
+    created_at: datetime = _timestamp()
+    # Bumped by EVERY change to the item or its claims: updating it is how a change takes
+    # the item's write lock first (services/items.py, "lock, then read").
+    updated_at: datetime = _timestamp()
+    done_at: datetime | None = Field(default=None, sa_type=UTCDateTime)  # bought/brought
+
+
+class Claim(SQLModel, table=True):
+    """ "I'll bring N of this item." One row per (item, user); partial claims allowed."""
+
+    __table_args__ = (CheckConstraint("quantity >= 1", name="claim_quantity_positive"),)
+
+    item_id: str = Field(foreign_key="item.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True, index=True)
+    quantity: int
+    created_at: datetime = _timestamp()

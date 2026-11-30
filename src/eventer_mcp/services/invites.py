@@ -1,12 +1,12 @@
 """Invites: the host creates a code, guests join the event with it."""
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import or_, update
-from sqlmodel import Session, col
+from sqlmodel import Session, col, select
 
-from eventer_mcp import ids
+from eventer_mcp import ids, labels
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
 from eventer_mcp.services._perms import get_membership, require_host
@@ -15,6 +15,32 @@ from eventer_mcp.services._validate import clean_optional_text
 DEFAULT_EXPIRY_DAYS = 30
 MAX_EXPIRY_DAYS = 365
 _CODE_ATTEMPTS = 5
+
+
+def default_expiry(event_date: date) -> datetime:
+    """When an invite expires if the host doesn't say: through the day AFTER the event
+    (guests still join on the night), but at least 30 days and at most 365 from now.
+
+    Without this, a code made 30 days before a party expires the day before it.
+    """
+    now = utcnow()
+    after_event = datetime.combine(event_date + timedelta(days=2), time.min, tzinfo=UTC)
+    at_least = now + timedelta(days=DEFAULT_EXPIRY_DAYS)
+    at_most = now + timedelta(days=MAX_EXPIRY_DAYS)
+    return min(max(after_event, at_least), at_most)
+
+
+def extend_invites_for_new_date(session: Session, event_id: str, new_date: date) -> None:
+    """The event moved: stretch still-valid AUTOMATIC invites so they cover the new date.
+    Never shortens one, never revives an expired one, and never touches an expiry the
+    host chose explicitly (a deliberately short code stays short)."""
+    now = utcnow()
+    target = default_expiry(new_date)
+    for invite in session.exec(select(Invite).where(Invite.event_id == event_id)).all():
+        if invite.auto_expiry and now < invite.expires_at < target:
+            invite.expires_at = target
+            session.add(invite)
+    session.flush()
 
 
 @dataclass(frozen=True)
@@ -38,17 +64,17 @@ def create_invite(
     event_id: str,
     *,
     max_uses: int | None = None,
-    expires_in_days: int = DEFAULT_EXPIRY_DAYS,
+    expires_in_days: int | None = None,
 ) -> CreatedInvite:
     """New invite code for an event (host only).
 
-    max_uses None = unlimited. Codes always expire (default 30 days): a code that
-    lives forever is a code that leaks forever.
+    max_uses None = unlimited. Codes always expire - a code that lives forever is a
+    code that leaks forever. expires_in_days None = default_expiry() (covers the event).
     """
     event = require_host(session, event_id, actor_id)
     if max_uses is not None and max_uses < 1:
         raise InvalidInput("max_uses must be at least 1 (or leave it empty for unlimited).")
-    if not 1 <= expires_in_days <= MAX_EXPIRY_DAYS:
+    if expires_in_days is not None and not 1 <= expires_in_days <= MAX_EXPIRY_DAYS:
         raise InvalidInput(f"expires_in_days must be between 1 and {MAX_EXPIRY_DAYS}.")
 
     # ~10**12 possible codes, so a clash is very unlikely - but cheap to handle.
@@ -64,7 +90,12 @@ def create_invite(
         event_id=event_id,
         created_by=actor_id,
         max_uses=max_uses,
-        expires_at=utcnow() + timedelta(days=expires_in_days),
+        auto_expiry=expires_in_days is None,
+        expires_at=(
+            default_expiry(event.event_date)
+            if expires_in_days is None
+            else utcnow() + timedelta(days=expires_in_days)
+        ),
     )
     session.add(invite)
     session.flush()
@@ -77,6 +108,7 @@ def join_event(
     invite_code: str,
     *,
     dietary: str | None = None,
+    excludes: list[str] | None = None,
 ) -> JoinOutcome:
     """Join the event behind `invite_code` as a guest.
 
@@ -98,10 +130,14 @@ def join_event(
     if session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id}) is not None:
         raise Forbidden("The host removed you from this event, so you can't rejoin it.")
 
+    parsed_excludes = None if excludes is None else labels.to_db(labels.parse_labels(excludes))
     existing = get_membership(session, event.id, actor_id)
     if existing is not None:
-        if dietary is not None:
-            existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
+        if dietary is not None or parsed_excludes is not None:
+            if dietary is not None:
+                existing.dietary = clean_optional_text(dietary, "Dietary", DIETARY_MAX)
+            if parsed_excludes is not None:
+                existing.excludes = parsed_excludes
             session.add(existing)
             session.flush()
         return JoinOutcome(event=event, membership=existing, already_member=True)
@@ -115,6 +151,7 @@ def join_event(
         user_id=actor_id,
         role=Role.GUEST,
         dietary=clean_optional_text(dietary, "Dietary", DIETARY_MAX),
+        excludes=parsed_excludes or "",
     )
     session.add(membership)
     session.flush()

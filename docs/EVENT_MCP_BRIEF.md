@@ -2,7 +2,8 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status: spec + plan agreed 2026-11-23, no code yet. Target ship date: ~2026-12-15 (evenings, ~2.5 h).
+> Status (2026-11-30): M0 + M1 merged; M2 (items, shopping list, labels) done on branch `m2-items`, awaiting Claude Desktop check + merge.
+> Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---
 
@@ -81,11 +82,11 @@ Rules:
 - **User**: id, display_name, token_hash, created_at
 - **Event**: id, title, event_date, location, budget_minor, currency, notes, created_at (the host is stored only as Membership.role = host; one host per event, enforced by a unique index)
 - **Invite**: code, event_id, created_by, expires_at, max_uses, uses
-- **Membership**: event_id, user_id, role (host|guest), dietary, notes, joined_at
+- **Membership**: event_id, user_id, role (host|guest), dietary (free text), excludes (labels this person doesn't consume), notes, joined_at
 - **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests; removal is final in v1)
-- **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, created_by, status (open|claimed|done)
+- **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, contains (labels), created_by, created_at, updated_at, done_at (status is derived from claims + done_at)
 - **Claim**: item_id, user_id, quantity
-- **Expense**: id, event_id, paid_by, amount_minor, description, created_at
+- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at
 - **ExpenseShare**: expense_id, user_id, share_minor (sum == amount; distribute remainder deterministically)
 - **Payment**: id, event_id, from_user, to_user, amount_minor, created_at
 - **SantaConfig**: event_id, budget_minor, status (setup|drawn), drawn_at
@@ -116,14 +117,16 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `get_event(event_id)` | member | summary: guests, item stats, budget used, santa status |
 | | `update_event(event_id, …)` | host | |
 | | `create_invite(event_id, max_uses?, expires_in_days?)` | host | returns code |
-| | `join_event(invite_code, dietary?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
+| | `join_event(invite_code, dietary?, excludes?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
 | Guests | `list_guests(event_id)` | member | includes dietary |
-| | `update_my_membership(event_id, dietary?, notes?)` | member | |
+| | `update_my_membership(event_id, dietary?, notes?, excludes?)` | member | |
 | | `remove_guest(event_id, user_id)` | host | destructive, **final in v1** (removed guests can't rejoin; no undo) |
-| Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?)` | member | dedupe hint if same name exists |
-| | `claim_item(item_id, quantity?)` / `unclaim_item(item_id)` | member | partial claims allowed |
-| | `mark_item_done(item_id)` | claimer or host | |
-| | `delete_item(item_id)` | creator or host | destructive |
+| Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?, contains?)` | member | same-name hint; `pork` adds `meat` |
+| | `update_item(item_id, name?, quantity?, unit?, category?, est_cost?, contains?)` | creator or host | quantity ≥ claimed; frozen while done |
+| | `claim_item(item_id, quantity?)` | member | SETS your total; omit = everything left; 0 = drop (no separate unclaim tool) |
+| | `mark_item_done(item_id)` | claimer (fully claimed) or host | host closing: drops the rest / brought it |
+| | `reopen_item(item_id)` | host | undo done; drops removed guests' claims; dropped units stay dropped |
+| | `delete_item(item_id)` | creator or host | destructive; refused while done (reopen first) |
 | | `shopping_list(event_id, group_by="assignee"\|"category", only_open?)` | member | totals of est. cost |
 | Santa | `santa_setup(event_id, budget?, participants?, exclusions?)` | host | default participants = all members |
 | | `santa_draw(event_id)` | host | refuses if already drawn unless `santa_reset(confirm=True)` first |
@@ -145,6 +148,21 @@ Privacy rule to test hard: no tool, resource or error message may leak another p
 Display names (decided 2026-11-29): a user's name is set once, when the user is created (`eventer-mcp user create
 --name`, or Project 2's admin endpoint). There is no rename tool in v1 (prevents impersonation); the auto-created local
 user is called "Me".
+
+Fair splitting (decided 2026-11-30): consumption labels from a fixed list (`meat`, `fish`, `pork`, `alcohol`,
+`dairy`). Items and expenses say what they contain; members say what they don't consume. By default an expense is
+split only among members who consume it (wine without non-drinkers, meat without vegetarians). Explicit
+`split_among` / `exclude` override. The model translates plain language into labels; the server applies the rule.
+`mark_item_done(item_id, paid=…)` records the actual price as an expense linked to the item.
+
+Items (decided 2026-11-30, after the M2 review):
+- `claim_item(quantity=N)` SETS the caller's total (safe to retry; smaller = reduce; 0 = drop).
+- "Done": someone bringing it can mark it done only when fully claimed. The host can close it anyway: unclaimed
+  units are dropped ("we needed less"); if nobody claimed it, the host brought it. The host can reopen it
+  (`reopen_item`). While done, claims and quantity are frozen; removing a guest keeps their claims on done items.
+- Item label "pork" also counts as "meat" (items only: a vegetarian never pays for bacon; someone avoiding only pork
+  still pays for beef). `excludes` stays visible to all members.
+- Moving the event date later extends still-valid invites to cover the new date (never shortens).
 
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").

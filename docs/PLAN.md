@@ -76,32 +76,39 @@ Use the v2 docs: https://py.sdk.modelcontextprotocol.io/ (Tools, Structured Outp
 ### 1.4 Data & conventions
 
 - Data model: see brief §7 (unchanged).
-- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 8 chars (~10¹², hard to brute-force), uppercase, no look-alikes (no 0/O/1/I), expire after 30 days by default.
+- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 8 chars (~10¹², hard to brute-force), uppercase, no look-alikes (no 0/O/1/I). Default expiry: until the day after the event (min 30, max 365 days); moving the event later extends active codes.
 - Money: integer agorot + currency (default `ILS`), 64-bit columns, max 10,000,000 per amount. Input accepts `"340"`, `340`, `"12.50"`, `"1,500"` → parsed with `Decimal`; a comma anywhere but a thousands position (`"12,50"`) is refused, never guessed. Output gives both `amount_minor` and `"₪340.00"`.
 - Dates: ISO `YYYY-MM-DD`; timestamps stored UTC.
 - DB: sync SQLModel engine. Local default path: `%USERPROFILE%\.eventer-mcp\eventer.db` (via `platformdirs` or `Path.home()`), override with `DATABASE_URL`. Tables via `create_all` until M6, then Alembic.
-- Errors (`errors.py`): `NotFound`, `Forbidden`, `Conflict`, `InvalidInput` → all subclass `DomainError`.
+- Errors (`errors.py`): `NotFound`, `Forbidden`, `Conflict`, `InvalidInput`, `Unauthenticated` → all subclass `DomainError`.
+- Items: status (open / partly_claimed / claimed / done) is derived from claims + `done_at`, never stored. `claim_item(N)` SETS the caller's total. Every change to an item or its claims: lock (UPDATE `updated_at`) → refresh → check → write.
+- Consumption labels (`labels.py`): `meat, fish, pork, alcohol, dairy`; items `contains`, members `excludes`; item `pork` implies `meat`. Stored as text, so a new label = one enum line.
+- Money splits: `algorithms/split.py` (largest remainder, exact to the agora) — shopping-list estimates now, expenses in M4.
 
 ### 1.5 Repo layout
 
+✅ = exists, the rest is planned.
+
 ```
 eventer-mcp/
-├─ pyproject.toml          deps, [project.scripts] eventer-mcp = "eventer_mcp.cli:main", ruff/pyright/pytest config
-├─ README.md  LICENSE (MIT)  CLAUDE.md  .gitignore  .env.example
-├─ docs/  PLAN.md  EVENT_MCP_BRIEF.md  architecture.png (M7)
+├─ pyproject.toml ✅       deps, [project.scripts] eventer-mcp = "eventer_mcp.cli:main", ruff/pyright/pytest/coverage config
+├─ README.md ✅  LICENSE ✅  CLAUDE.md ✅  .gitignore ✅  .env.example ✅
+├─ docs/  PLAN.md ✅  EVENT_MCP_BRIEF.md ✅  architecture.png (M7)
 ├─ server.json  Dockerfile  (M6–M7)
-├─ .github/workflows/ci.yml
+├─ .github/workflows/ci.yml ✅
 ├─ src/eventer_mcp/
-│  ├─ app.py               builds MCPServer, registers tools/resources/prompts
-│  ├─ cli.py               run --transport stdio|http, user create
-│  ├─ config.py            settings from env
-│  ├─ db.py  models.py  schemas.py  errors.py  ids.py  money.py  tokens.py  identity.py
-│  ├─ tools/      events.py  items.py  santa.py  expenses.py  resources.py  prompts.py
-│  ├─ services/   users.py  events.py  items.py  santa.py  expenses.py  _perms.py
-│  └─ algorithms/ santa.py  split.py  settle.py
+│  ├─ app.py ✅            builds MCPServer, registers tools (resources/prompts in M5)
+│  ├─ cli.py ✅            run --transport stdio|http, user create
+│  ├─ runtime.py ✅        settings + transport + engine, built by cli.py before serving
+│  ├─ config.py ✅  db.py ✅  models.py ✅  schemas.py ✅  errors.py ✅
+│  ├─ ids.py ✅  money.py ✅  tokens.py ✅  identity.py ✅  labels.py ✅
+│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py  expenses.py  resources.py  prompts.py
+│  ├─ services/   _perms.py ✅  _validate.py ✅  users.py ✅  events.py ✅  invites.py ✅  guests.py ✅
+│  │              items.py ✅  shopping.py ✅  santa.py  expenses.py
+│  └─ algorithms/ split.py ✅  santa.py  settle.py
 └─ tests/
-   ├─ conftest.py           in-memory SQLite session, user factory, MCP client fixture
-   ├─ algorithms/  services/  e2e/
+   ├─ conftest.py ✅        safety net (in-memory DB), engine/session fixtures
+   ├─ unit/ ✅  algorithms/ ✅  services/ ✅ (helpers.py, shared fixtures)  e2e/ ✅ (harness.py: real tokens)
 ```
 
 ---
@@ -142,14 +149,14 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package — stricter than services/algorithms only). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
 - [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
-### M1 — Events, identity, invites (3 sessions, → Nov 28)
+### M1 — Events, identity, invites (3 sessions, → Nov 28) ✅ done Nov 30 (PR #1 merged)
 
 - [x] **1.1 Foundations.** `config.py` (env settings), `db.py` (engine, session, `create_all`), `ids.py`, `money.py` (+ unit tests: `"12.5"`→1250, rejects negatives/3 decimals), `errors.py`. ✅ tests pass.
 - [x] **1.2 Models.** `User`, `Event`, `Invite`, `Membership`. ✅ tables created in a test SQLite DB.
 - [x] **1.3 Identity.** `tokens.py` (make + hash), `services/users.py` (create, find by token, get-or-create local user), `identity.py` (stdio rules + test override), CLI `user create --name`. ✅ tests: right user from token; unknown token rejected; local user auto-created once.
 - [x] **1.4 Event services.** `create_event`, `list_my_events`, `get_event`, `update_event`; `_perms.py` (`require_member`, `require_host`). ✅ tests incl. non-member → NotFound, guest can't update.
 - [x] **1.5 Invites & guests services.** `create_invite`, `join_event` (expiry, max uses, joining twice is harmless), `list_guests`, `update_my_membership`, `remove_guest`. ✅ tests.
-- [ ] **1.6 Tools** (≈1.5–2 h; can split into A + B).
+- [x] **1.6 Tools** (≈1.5–2 h; can split into A + B).
   - [x] **1.6a Tools + tests** (≈1 h).
     - `schemas.py`: Pydantic output models for the 9 tools (built *inside* the transaction).
     - `tools/events.py`: `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event`, `list_guests`, `update_my_membership`, `remove_guest`.
@@ -158,16 +165,20 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
     - Errors: `DomainError` → `ToolError` with the same message; raw `IntegrityError` (e.g. two simultaneous joins) → Conflict "please try again".
     - e2e tests (in-memory `Client`, `identity.override` for two users): scenario 1–2 flow, permission errors reach the model as `is_error`, annotations present.
     - ✅ all checks green; reviewed and committed.
-  - [ ] **1.6b Claude Desktop + merge** (≈45 min).
+  - [x] **1.6b Claude Desktop + merge** (≈45 min).
     - Delete local DB; `user create` George + Dana; two config entries `eventer-host` / `eventer-dana` with their `EVENTER_TOKEN`s.
     - Run scenarios 1–2 for real; fix tool descriptions/messages Claude misreads.
     - ✅ scenarios 1–2 work; PR `m1-events` → `main` green on Ubuntu + Windows; merged = **M1 done**.
 
-### M2 — Items & shopping list (2 sessions, → Dec 1)
+### M2 — Items & shopping list (2 sessions, → Dec 1) — in progress (code done, review fixes done; Claude Desktop check + merge left)
 
-- [ ] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
-- [ ] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
-- [ ] **2.3 Tools + e2e.** `tools/items.py`. ✅ scenarios 3–4 in Claude Desktop.
+- [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item` (later folded into `claim_item(0)`), `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
+- [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
+- [ ] **2.3 Labels, update_item, tools + e2e.** (code + review fixes done; ✅ Claude Desktop check still open)
+  - Consumption labels (fixed list: `meat`, `fish`, `pork`, `alcohol`, `dairy`): `Item.contains` (set by whoever adds/updates the item; the model suggests them, e.g. wine → alcohol) and `Membership.excludes` (set via `join_event` / `update_my_membership`; e.g. vegetarian → meat, fish, pork). Free-text `dietary` stays for details. Unknown labels refused with the list.
+  - `update_item` (creator or host): name, quantity (not below what's claimed), unit, category, estimate, labels.
+  - `tools/items.py`: `add_item`, `update_item`, `claim_item` (0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list`. Lines show labels.
+  - ✅ scenarios 3–4 in Claude Desktop; labels round-trip in e2e tests.
 
 ### M3 — Secret Santa (3 sessions, → Dec 4)
 
@@ -178,23 +189,23 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M4 — Expenses & settle-up (3 sessions, → Dec 8)
 
-- [ ] **4.1 Algorithms.** `split.py`: even split, leftover agorot handed out in a fixed order. `settle.py`: greedy largest-debtor ↔ largest-creditor. ✅ tests + hypothesis: shares sum to amount; ≤ n−1 transfers; everyone ends at 0. *(Never cut.)*
-- [ ] **4.2 Expense services.** Models `Expense`, `ExpenseShare`, `Payment`; `add_expense` (`split_among` / `exclude`, default all members), `list_expenses`, `record_payment`. ✅ tests.
+- [ ] **4.1 Algorithms.** Shares: reuse `algorithms/split.py` (`split_by_weights`, largest remainder — already used by the shopping list; one rounding rule everywhere). `settle.py`: greedy largest-debtor ↔ largest-creditor. ✅ tests + hypothesis: shares sum to amount; ≤ n−1 transfers; everyone ends at 0. *(Never cut.)*
+- [ ] **4.2 Expense services.** Models `Expense` (optional link to an `Item`), `ExpenseShare`, `Payment`; `add_expense` (`split_among` / `exclude`, or labels → default split = members who consume it), `list_expenses`, `record_payment`. **Fair split:** a member whose `excludes` overlap the expense's labels doesn't share it (wine without the non-drinkers, meat without vegetarians); explicit `split_among`/`exclude` override; refuse if nobody is left. `mark_item_done(item_id, paid=…)` records the linked expense in the same transaction (payer = caller, labels from the item). Shopping list shows "estimated ₪120, paid ₪95". ✅ tests incl. label exclusions and "nobody left".
 - [ ] **4.3 Balances & settle-up services.** ✅ tests incl. payments reducing debts.
 - [ ] **4.4 Tools + e2e.** `tools/expenses.py`. ✅ scenario 5 in Claude Desktop.
 
 ### M5 — Make it work well with Claude (2 sessions, → Dec 10)
 
-- [ ] **5.1 Resources & prompt.** `event://{event_id}/summary`, `event://{event_id}/shopping-list`, prompt `plan_event`. ✅ visible + working in Inspector.
+- [ ] **5.1 Resources & prompt.** `event://{event_id}/summary`, `event://{event_id}/shopping-list`, prompt `plan_event`. ✅ visible + working in Inspector. Also from the brief: `get_event` returns item stats (open / claimed / done counts, estimated total).
 - [ ] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done.
 - [ ] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms.
 
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
 - [ ] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup.
-- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
+- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401. Known rare race to close here (many concurrent users): a guest claiming an item while being removed can keep that claim — fix by deleting the membership first (takes its lock) and re-checking membership in `claim_item` after `_lock`.
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
-- [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green.
+- [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green. Use **psycopg 3** (`psycopg[binary]`): `is_race` reads `.sqlstate` (psycopg2 has `.pgcode` instead, which would silently never match). First migration: add server defaults (`contains`, `excludes`, `auto_expiry`).
 - [ ] **6.4 Docker + deploy.** Dockerfile (uv, non-root, uvicorn), secrets set on host. **[OK]** before deploying. ✅ two users edit the same event through the hosted URL.
 
 - [ ] **6.5 (stretch) Row-level security for Santa pairs.** Postgres RLS on `santapair`: the server sets the caller per request (`SET LOCAL app.user_id = …`) and a policy lets a user read only rows where `giver_id` = that user. A bug in our code then still can't leak someone else's pair (privacy in two layers). ✅ test: a raw `SELECT * FROM santapair` as user A returns only A's row. *Only if M6 is on time; first thing to cut.*
@@ -228,6 +239,10 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 **Workflow:** one branch + PR per milestone; merge only when CI is green. Before merging, ask Claude Code to review the diff.
 
 **Bugs:** found a bug by hand? First write a test that fails because of it, then fix. It can never come back silently.
+
+**Tests of tests (mutation check):** for every race/concurrency or bug-reproduction test, temporarily put the naive/buggy code back and confirm the test FAILS. Done for: invite last spot, last bottle (thread + barrier), stale item after lock.
+
+**Independent review:** a separate reviewer agent reviews each PR before merge; Claude fixes, the reviewer only reviews.
 
 **Final check (before M7 publish):**
 1. Fresh clone → `uv sync` → all checks green.

@@ -164,6 +164,13 @@ async def test_tool_hints_match_what_the_tools_do(app: Harness) -> None:
         "update_event": (False, True, True),
         "update_my_membership": (False, False, True),
         "remove_guest": (False, True, False),
+        "add_item": (False, False, False),
+        "update_item": (False, True, True),
+        "claim_item": (False, False, True),  # sets your total: safe to retry
+        "mark_item_done": (False, False, True),
+        "reopen_item": (False, False, True),
+        "delete_item": (False, True, False),
+        "shopping_list": (True, False, False),
     }
 
 

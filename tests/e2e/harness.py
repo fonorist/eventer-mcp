@@ -41,13 +41,14 @@ class Harness:
             runtime.Runtime(settings=settings, transport="stdio", engine=self.engine)
         )
 
-    async def call(self, name: str, user: str, **arguments: Any) -> CallToolResult:
+    # `/` = tool and user are positional-only, so tool arguments may be called "name" too.
+    async def call(self, tool: str, user: str, /, **arguments: Any) -> CallToolResult:
         self.act_as(user)
-        return await self.client.call_tool(name, arguments)
+        return await self.client.call_tool(tool, arguments)
 
-    async def ok(self, name: str, user: str, **arguments: Any) -> dict[str, Any]:
+    async def ok(self, tool: str, user: str, /, **arguments: Any) -> dict[str, Any]:
         """Call a tool that must succeed; return its structured output."""
-        result = await self.call(name, user, **arguments)
+        result = await self.call(tool, user, **arguments)
         assert not result.is_error, error_text(result)
         assert result.structured_content is not None
         return result.structured_content

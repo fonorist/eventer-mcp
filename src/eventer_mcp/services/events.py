@@ -22,6 +22,7 @@ from eventer_mcp.models import (
 from eventer_mcp.money import AmountInput, normalize_currency, parse_amount
 from eventer_mcp.services._perms import require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text, clean_text, parse_date
+from eventer_mcp.services.invites import extend_invites_for_new_date
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,7 @@ def update_event(
         event.title = clean_text(title, "Title", TITLE_MAX)
     if event_date is not None:
         event.event_date = parse_date(event_date, "Event date")
+        extend_invites_for_new_date(session, event.id, event.event_date)
     if location is not None:
         event.location = clean_optional_text(location, "Location", LOCATION_MAX)
     if budget is not None:

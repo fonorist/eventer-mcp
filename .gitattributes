@@ -1,0 +1,8 @@
+# Store and check out text files with LF line endings on every OS (Windows dev, Ubuntu CI),
+# so diffs never show line-ending noise.
+* text=auto eol=lf
+
+# Binary files: never touch.
+*.png binary
+*.gif binary
+*.db binary

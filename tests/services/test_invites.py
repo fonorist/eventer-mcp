@@ -9,7 +9,7 @@ from eventer_mcp.db import init_db, make_engine, session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Invite, Role, utcnow
 from eventer_mcp.services import invites
-from eventer_mcp.services.events import create_event, list_my_events
+from eventer_mcp.services.events import create_event, list_my_events, update_event
 from eventer_mcp.services.guests import remove_guest
 from eventer_mcp.services.users import create_user
 
@@ -33,10 +33,15 @@ def test_host_creates_invite_with_limits(
 
     # Assert - "about 7 days": a range, because the clock may not have moved at all since
     # the invite was created (common on Windows) or may have moved a little
-    assert invite.expires_at is not None
     expires_in = invite.expires_at - utcnow()
-    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses) == (8, event_id, 10, 0)
-    assert timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
+    about_7_days = timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
+    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses, about_7_days) == (
+        8,
+        event_id,
+        10,
+        0,
+        True,
+    )
 
 
 def test_create_invite_returns_the_event_title(
@@ -53,20 +58,67 @@ def test_create_invite_returns_the_event_title(
     assert created.event_title == "New Year party"
 
 
-def test_invites_expire_after_30_days_by_default(
-    session: Session, new_user: NewUser, new_event: NewEvent
+def _event_in(session: Session, host: str, days: int) -> str:
+    """An event `days` from today - relative, so these tests never age."""
+    when = (utcnow() + timedelta(days=days)).date().isoformat()
+    return create_event(session, host, title="Party", event_date=when).id
+
+
+def _valid_for(invite: Invite) -> timedelta:
+    return invite.expires_at - utcnow()
+
+
+def test_default_invite_stays_valid_through_a_later_event(
+    session: Session, new_user: NewUser
 ) -> None:
-    # Arrange
+    # Arrange - the real case: party in 31 days; 30 days would expire the day before
     george = new_user("George")
-    event_id = new_event(george)
+    event_id = _event_in(session, george, days=31)
 
     # Act
     invite = invites.create_invite(session, george, event_id).invite
 
-    # Assert - a range, not .days: the clock may not have moved since creation (Windows)
-    assert invite.expires_at is not None
-    expires_in = invite.expires_at - utcnow()
-    assert timedelta(days=30) - timedelta(minutes=1) < expires_in <= timedelta(days=30)
+    # Assert - valid until the end of the day AFTER the event (guests join late)
+    event_end = invite.expires_at.date()
+    assert event_end == (utcnow() + timedelta(days=31 + 2)).date()
+
+
+def test_default_invite_for_a_soon_event_still_lasts_30_days(
+    session: Session, new_user: NewUser
+) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = _event_in(session, george, days=3)
+
+    # Act
+    invite = invites.create_invite(session, george, event_id).invite
+
+    # Assert - range, not .days: the clock may not have moved (Windows)
+    assert timedelta(days=30) - timedelta(minutes=1) < _valid_for(invite) <= timedelta(days=30)
+
+
+def test_default_invite_never_exceeds_the_maximum(session: Session, new_user: NewUser) -> None:
+    # Arrange - an event two years away
+    george = new_user("George")
+    event_id = _event_in(session, george, days=730)
+
+    # Act
+    invite = invites.create_invite(session, george, event_id).invite
+
+    # Assert
+    assert _valid_for(invite) <= timedelta(days=365)
+
+
+def test_explicit_expiry_wins_over_the_default(session: Session, new_user: NewUser) -> None:
+    # Arrange
+    george = new_user("George")
+    event_id = _event_in(session, george, days=60)
+
+    # Act
+    invite = invites.create_invite(session, george, event_id, expires_in_days=2).invite
+
+    # Assert
+    assert timedelta(days=2) - timedelta(minutes=1) < _valid_for(invite) <= timedelta(days=2)
 
 
 def test_guest_cannot_create_invite(
@@ -256,3 +308,39 @@ def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> Non
         # Act + Assert
         with pytest.raises(Conflict, match="used up"):
             invites.join_event(alex_session, alex, code)
+
+
+def test_moving_the_event_later_extends_active_invites(session: Session, new_user: NewUser) -> None:
+    # Arrange - invite made for a party in 31 days
+    george = new_user("George")
+    event_id = _event_in(session, george, days=31)
+    invite = invites.create_invite(session, george, event_id).invite
+    new_date = (utcnow() + timedelta(days=60)).date()
+
+    # Act
+    update_event(session, george, event_id, event_date=new_date.isoformat())
+
+    # Assert - still valid through the day after the NEW date
+    assert invite.expires_at.date() == new_date + timedelta(days=2)
+
+
+def test_moving_the_event_never_shortens_or_revives_invites(
+    session: Session, new_user: NewUser
+) -> None:
+    # Arrange - one long invite, one already expired
+    george = new_user("George")
+    event_id = _event_in(session, george, days=31)
+    long_one = invites.create_invite(session, george, event_id, expires_in_days=300).invite
+    expired = invites.create_invite(session, george, event_id, expires_in_days=1).invite
+    expired.expires_at = utcnow() - timedelta(days=1)
+    session.add(expired)
+    session.flush()
+    long_before, expired_before = long_one.expires_at, expired.expires_at
+
+    # Act
+    update_event(
+        session, george, event_id, event_date=(utcnow() + timedelta(days=40)).date().isoformat()
+    )
+
+    # Assert
+    assert (long_one.expires_at, expired.expires_at) == (long_before, expired_before)

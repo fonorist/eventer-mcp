@@ -20,7 +20,11 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Layers: `tools/` (thin MCP layer) → `services/` (logic + permissions, no MCP imports) → `algorithms/` (pure functions) → `models.py`/`db.py`.
 - Tools never check permissions or query the database themselves: one service call inside `run_tool`, then build the schema. If a tool needs more data, the service returns it.
 - Services take `(session, actor_id, ...)`. Identity comes from `identity.current_user_id()`, **never from a tool argument**.
+- Changing an item or its claims: lock the item first (`items._lock`: UPDATE + refresh), THEN read and check. Never decide on a copy loaded before the lock.
+- Group/identify people by user id, never by display name (names aren't unique).
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
+- Consumption labels live only in `labels.py` (enum + help text); add a label there and nowhere else.
+- Money splits use `algorithms/split.py` only (one rounding rule).
 - Length limits live once in `models.py` (`NAME_MAX`, `DIETARY_MAX`, ...); services import them, never redefine them.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Non-members get "not found", not "forbidden".
@@ -36,4 +40,6 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
   `from pytest_check import check` then `with check: assert ...` (like JUnit's assertAll).
 - Never commit secrets, tokens or `*.db`. Use `.env` (see `.env.example`).
 - Don't publish, deploy or create accounts without George's explicit OK.
-- Work one task from `docs/PLAN.md` at a time; tick it when its ✅ check passes.
+- Work one task from `docs/PLAN.md` at a time; tick it only when its ✅ check really passed (incl. manual Claude Desktop checks and merges).
+- Race/bug-reproduction tests: confirm they FAIL against the naive code (mutation check) before trusting them.
+- On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
