@@ -18,7 +18,6 @@ Rules (decided with George, see the brief):
 """
 
 import random
-from collections import Counter
 from collections.abc import Collection, Iterator
 from itertools import permutations
 
@@ -129,22 +128,30 @@ GUESS_CHECK_MAX = 7
 
 
 def easy_to_guess(participants: Collection[str], exclusions: Exclusions) -> bool:
-    """True if someone could work out the WHOLE circle from their own target alone:
-    some "giver -> receiver" step appears in exactly one possible circle.
+    """True if someone could work out ANOTHER person's pair from their own target.
+
+    A giver who knows "I give to r" knows the circle is one of those containing that
+    step. If every such circle also contains some other step (e.g. "r gives to x"),
+    they've learned that pair. So: for each step, intersect the steps of all circles
+    containing it; anything left besides the step itself is a leak.
+    (Review 2026-12-01: the first version only caught "the whole circle is revealed".)
 
     Depends only on who takes part and the exclusions - never on an actual draw - so
-    it's safe to tell everyone. Examples: 2-3 people -> True; 4 people -> False;
-    4 people with one couple excluded -> True (only 2 circles: A-B-C-D and reverse).
+    it's safe to tell everyone. Exact for groups up to GUESS_CHECK_MAX; bigger groups
+    are not checked (False), even if heavily excluded.
+    Examples: 3 people -> True; 4 people -> False; 4 with a couple excluded -> True.
     """
     people = sorted(participants)
     n = len(people)
     if n < 2 or n > GUESS_CHECK_MAX:
         return False
     start, rest = people[0], people[1:]
-    steps_seen: Counter[tuple[str, str]] = Counter()
-    for order in permutations(rest):
+    shared: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for order in permutations(rest):  # every circle once (it always passes `start`)
         circle = [start, *order]
-        steps = [(circle[i], circle[(i + 1) % n]) for i in range(n)]
-        if all(_allowed(g, r, exclusions) for g, r in steps):
-            steps_seen.update(steps)
-    return any(count == 1 for count in steps_seen.values())
+        steps = {(circle[i], circle[(i + 1) % n]) for i in range(n)}
+        if not all(_allowed(g, r, exclusions) for g, r in steps):
+            continue
+        for step in steps:
+            shared[step] = shared[step] & steps if step in shared else set(steps)
+    return any(len(common) > 1 for common in shared.values())

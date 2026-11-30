@@ -312,9 +312,9 @@ def santa_status_result(status: SantaStatus, done: str | None = None) -> SantaSt
         )
         if status.easy_to_guess:
             state += (
-                " Heads-up: in a group this small, people can work out the whole circle"
-                " (including who has them) from their own target. More people or fewer"
-                " exclusions avoid that."
+                " Heads-up: with this group and these exclusions, someone can work out"
+                " another person's pair (often who has them) from their own target. More"
+                " people or fewer exclusions avoid that."
             )
     return SantaStatusResult(
         summary=f"{done} {state}" if done else state,

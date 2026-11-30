@@ -1,12 +1,14 @@
 """Secret Santa algorithms: one circle, exclusions respected, minimal repairs."""
 
 import random
+from itertools import permutations
 
 import pytest
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from eventer_mcp.algorithms.santa import (
+    GUESS_CHECK_MAX,
     NoValidAssignment,
     draw_circle,
     easy_to_guess,
@@ -189,6 +191,12 @@ def test_a_failed_attempt_is_retried_from_a_fresh_start(monkeypatch: pytest.Monk
         (["a", "b", "c", "d"], [("a", "c")], True),  # couple: only a-b-c-d and reverse
         (["a", "b", "c", "d", "e"], [], False),
         (["a", "b", "c", "d", "e"], [("a", "b")], False),
+        # review example: p1 can only sit between p3 and p4, so "p3 -> p1" reveals "p1 -> p4"
+        (
+            ["p0", "p1", "p2", "p3", "p4", "p5"],
+            [("p1", "p0"), ("p1", "p2"), ("p1", "p5")],
+            True,
+        ),
     ],
 )
 def test_easy_to_guess(people: list[str], excluded: list[tuple[str, str]], expected: bool) -> None:
@@ -205,3 +213,36 @@ def test_easy_to_guess_skips_big_groups() -> None:
 
     # Act + Assert
     assert easy_to_guess(people, set()) is False
+
+
+def _someone_learns_another_pair(people: list[str], exclusions: set[frozenset[str]]) -> bool:
+    """Independent brute force (different from the production code): list every
+    circle; a leak = a step s and another step t such that every circle with s has t."""
+    n = len(people)
+    circles: list[set[tuple[str, str]]] = []
+    for order in permutations(people[1:]):
+        ring = [people[0], *order]
+        steps = {(ring[i], ring[(i + 1) % n]) for i in range(n)}
+        if all(g != r and frozenset({g, r}) not in exclusions for g, r in steps):
+            circles.append(steps)
+    all_steps = {step for c in circles for step in c}
+    return any(
+        all(t in c for c in circles if s in c) for s in all_steps for t in all_steps if t != s
+    )
+
+
+@given(
+    n=st.integers(min_value=2, max_value=GUESS_CHECK_MAX),
+    data=st.data(),
+)
+def test_easy_to_guess_matches_brute_force(n: int, data: st.DataObject) -> None:
+    # Arrange - any group of 2-7 with any exclusions
+    people = [f"p{i}" for i in range(n)]
+    possible = [frozenset({a, b}) for i, a in enumerate(people) for b in people[i + 1 :]]
+    exclusions = set(data.draw(st.lists(st.sampled_from(possible), unique=True)))
+
+    # Act
+    result = easy_to_guess(people, exclusions)
+
+    # Assert
+    assert result == _someone_learns_another_pair(people, exclusions)

@@ -179,10 +179,11 @@ Secret Santa (decided 2026-11-30):
   the host fixes exclusions and draws again. Someone joining or opting back in → in from the NEXT draw (a host
   reset + draw, or a fresh circle drawn because someone left); status shows how many are waiting. Why: with small repairs, whoever's target changed could work out another person's pair
   from what they knew before (review of PR m3-santa). Cost: people may need a new gift.
-- Small groups (decided 2026-12-01, accepted limit): with 3 people (any Secret Santa) or 4 with a couple excluded,
-  so few circles are possible that people can work out the whole circle - including who has them - from their own
-  target. The one-circle rule stays; the draw happens, `santa_status.easy_to_guess` is true and the host is warned.
-  (Checked exactly for up to 7 people.)
+- Small groups (decided 2026-12-01, accepted limit): in small or heavily excluded groups (3 people in any Secret
+  Santa; 4 with a couple excluded; 6 where one person may only sit between two others) someone can work out ANOTHER
+  person's pair - often who has them - from their own target. The one-circle rule stays; the draw happens,
+  `santa_status.easy_to_guess` is true and the host is warned. Checked exactly (every possible circle) for up to 7
+  people; bigger groups aren't checked. The warning can hint that exclusions exist - exclusions aren't secret.
 - A wishlist is visible only to that person's Santa (with their name). Nobody — not even the host — ever sees another
   person's pair, in any tool, resource or error message.
 

@@ -13,9 +13,9 @@ Rules (decided with George - see the brief):
     the draw is cleared and the host fixes exclusions and draws again.
   * someone joining (or opting back in) -> waits for the NEXT draw: a host reset +
     draw, or a fresh circle drawn because someone left (that includes them).
-- Small groups: if people could work out the whole circle from their own target
-  (3 people; 4 with a couple excluded), the draw still happens; status says so
-  (`easy_to_guess`) and the host is warned.
+- Small groups: if someone could work out another person's pair from their own target
+  (3 people; 4 with a couple excluded; ...), the draw still happens; status says so
+  (`easy_to_guess`, exact for up to 7 people, not checked above) and the host is warned.
 - Wishlists are optional and visible ONLY to that person's Santa.
 
 PRIVACY - the one rule that is never cut: a pair (giver -> receiver) is returned only
