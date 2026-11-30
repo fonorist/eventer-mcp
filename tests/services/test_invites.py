@@ -33,10 +33,15 @@ def test_host_creates_invite_with_limits(
 
     # Assert - "about 7 days": a range, because the clock may not have moved at all since
     # the invite was created (common on Windows) or may have moved a little
-    assert invite.expires_at is not None
     expires_in = invite.expires_at - utcnow()
-    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses) == (8, event_id, 10, 0)
-    assert timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
+    about_7_days = timedelta(days=7) - timedelta(minutes=1) < expires_in <= timedelta(days=7)
+    assert (len(invite.code), invite.event_id, invite.max_uses, invite.uses, about_7_days) == (
+        8,
+        event_id,
+        10,
+        0,
+        True,
+    )
 
 
 def test_create_invite_returns_the_event_title(

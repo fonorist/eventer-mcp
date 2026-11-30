@@ -18,7 +18,6 @@ from eventer_mcp.tools._hints import (
     OVERWRITES,
     READ_ONLY,
     REMOVES,
-    UNDOES_MINE,
 )
 from eventer_mcp.tools._run import run_tool
 
@@ -154,19 +153,6 @@ def register(mcp: MCPServer) -> None:
 
         return run_tool(action)
 
-    @mcp.tool(title="Unclaim item", annotations=UNDOES_MINE)
-    def unclaim_item(item_id: ItemId) -> schemas.ItemResult:
-        """Drop your whole claim on an item (it goes back to the list)."""
-
-        def action(session: Session, actor_id: str) -> schemas.ItemResult:
-            view = items.unclaim_item(session, actor_id, item_id)
-            return schemas.ItemResult(
-                summary=f"You're no longer bringing '{view.item.name}'.",
-                item=schemas.item_out(view),
-            )
-
-        return run_tool(action)
-
     @mcp.tool(title="Mark item done", annotations=IDEMPOTENT_ADD)
     def mark_item_done(item_id: ItemId) -> schemas.ItemResult:
         """Mark an item as bought/brought.
@@ -187,7 +173,11 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(title="Reopen item", annotations=IDEMPOTENT_ADD)
     def reopen_item(item_id: ItemId) -> schemas.ItemResult:
-        """Undo "done" on an item (host only), e.g. if it was marked done by mistake."""
+        """Undo "done" on an item (host only), e.g. if it was marked done by mistake.
+
+        Not a full undo: units dropped when the host closed it stay dropped - raise the
+        quantity with update_item if they're needed after all.
+        """
 
         def action(session: Session, actor_id: str) -> schemas.ItemResult:
             view = items.reopen_item(session, actor_id, item_id)

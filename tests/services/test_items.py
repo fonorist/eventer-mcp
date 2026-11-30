@@ -110,8 +110,14 @@ def test_partial_claims_by_two_people(session: Session, party: Party) -> None:
 
     # Assert
     view = outcome.view
-    assert (view.claimed, view.remaining, view.status, outcome.my_quantity) == (3, 0, "claimed", 2)
-    assert [(c.display_name, c.quantity) for c in view.claims] == [("Dana", 1), ("Alex", 2)]
+    claims = [(c.display_name, c.quantity) for c in view.claims]
+    assert (view.claimed, view.remaining, view.status, outcome.my_quantity, claims) == (
+        3,
+        0,
+        "claimed",
+        2,
+        [("Dana", 1), ("Alex", 2)],
+    )
 
 
 def test_claim_without_quantity_takes_everything_left(session: Session, party: Party) -> None:
@@ -194,7 +200,7 @@ def test_fully_claimed_item_says_so(session: Session, party: Party) -> None:
         items.claim_item(session, party["alex"], item_id)
 
 
-@pytest.mark.parametrize("call", ["claim_item", "unclaim_item", "mark_item_done", "delete_item"])
+@pytest.mark.parametrize("call", ["claim_item", "mark_item_done", "delete_item"])
 def test_non_member_gets_not_found_for_an_item(
     session: Session, party: Party, new_user: NewUser, call: str
 ) -> None:
@@ -263,30 +269,6 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
     assert (sorted(results.values()), total) == (["conflict", "ok"], 1)
 
 
-# --- unclaim ----------------------------------------------------------------------
-
-
-def test_unclaim_frees_the_units(session: Session, party: Party) -> None:
-    # Arrange
-    item_id = wine(session, party, quantity=2)
-    items.claim_item(session, party["dana"], item_id)
-
-    # Act
-    view = items.unclaim_item(session, party["dana"], item_id)
-
-    # Assert
-    assert (view.claimed, view.remaining, view.status) == (0, 2, "open")
-
-
-def test_unclaim_without_a_claim(session: Session, party: Party) -> None:
-    # Arrange
-    item_id = wine(session, party)
-
-    # Act + Assert
-    with pytest.raises(NotFound, match="haven't claimed"):
-        items.unclaim_item(session, party["dana"], item_id)
-
-
 # --- done / reopen ----------------------------------------------------------------
 
 
@@ -303,8 +285,8 @@ def test_claimer_marks_a_fully_claimed_item_done(session: Session, party: Party)
     assert (view.status, view.remaining) == ("done", 0)
 
 
-@pytest.mark.parametrize("call", ["claim_item", "unclaim_item"])
-def test_done_item_is_frozen(session: Session, party: Party, call: str) -> None:
+@pytest.mark.parametrize("quantity", [None, 0], ids=["claim_more", "drop_claim"])
+def test_done_item_is_frozen(session: Session, party: Party, quantity: int | None) -> None:
     # Arrange
     item_id = wine(session, party, quantity=1)
     items.claim_item(session, party["dana"], item_id)
@@ -312,7 +294,7 @@ def test_done_item_is_frozen(session: Session, party: Party, call: str) -> None:
 
     # Act + Assert
     with pytest.raises(Conflict, match="already marked done"):
-        getattr(items, call)(session, party["dana"], item_id)
+        items.claim_item(session, party["dana"], item_id, quantity)
 
 
 def test_claimer_cannot_close_a_partly_claimed_item(session: Session, party: Party) -> None:

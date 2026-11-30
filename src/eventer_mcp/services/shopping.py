@@ -97,9 +97,12 @@ class _ItemClaims:
     def costs(self, parts: list[int]) -> list[int | None]:
         """The estimate split over `parts` (unit counts)."""
         est = self.item.est_cost_minor
+        if not parts:  # e.g. a done item with no claims: nothing to split (never crash a list)
+            return []
         if est is None:
             return [None] * len(parts)
-        return list(split_by_weights(est, parts))
+        # Comprehension so the type is list[int | None], matching the None case above.
+        return [share for share in split_by_weights(est, parts)]
 
     def line(self, quantity: int, cost: int | None, bringers: list[Bringer]) -> ShoppingLine:
         item = self.item

@@ -27,6 +27,7 @@ from sqlalchemy import update
 from sqlmodel import Session, col, func, select
 
 from eventer_mcp import labels
+from eventer_mcp.algorithms.split import split_by_weights
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import (
     CATEGORY_MAX,
@@ -282,9 +283,9 @@ def claim_item(
     others = claimed_total(session, item.id) - my_now  # 2. ... then count
     available = item.quantity - others  # the most I can bring in total
     if quantity is None:
-        if available <= my_now:
+        if available <= my_now and my_now == 0:
             raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
-        target = available
+        target = available  # if I already hold everything, this changes nothing (safe retry)
     else:
         target = quantity
         if target > available:
@@ -302,20 +303,6 @@ def claim_item(
     return ClaimOutcome(view=item_view(session, item), my_quantity=target)
 
 
-def unclaim_item(session: Session, actor_id: str, item_id: str) -> ItemView:
-    """Drop your whole claim on an item."""
-    item, _ = _get_item(session, actor_id, item_id)
-    _lock(session, item)
-    mine = _my_claim(session, item.id, actor_id)
-    if mine is None:
-        raise NotFound(f"You haven't claimed '{item.name}'.")
-    if item.done_at is not None:
-        raise Conflict(f"'{item.name}' is already marked done; it can't be unclaimed.")
-    session.delete(mine)
-    session.flush()
-    return item_view(session, item)
-
-
 def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
     """Mark an item bought/brought (see "DONE" in the module docstring). Repeating is harmless."""
     item, membership = _get_item(session, actor_id, item_id)
@@ -331,12 +318,15 @@ def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
         missing = item.quantity - claimed
         if not is_host:
             raise Conflict(
-                f"{missing} of '{item.name}' still unclaimed. Ask the host to close it, "
-                "or reduce the quantity first."
+                f"{missing} of '{item.name}' still unclaimed. Ask the host to close it, or ask "
+                "the host or whoever added it to reduce the quantity first."
             )
         if claimed == 0:  # nobody claimed it: the host bought it himself
             session.add(Claim(item_id=item.id, user_id=actor_id, quantity=item.quantity))
-        else:  # "we don't need the rest"
+        else:  # "we don't need the rest": quantity AND its estimate shrink to what's claimed
+            if item.est_cost_minor is not None:
+                kept, _dropped = split_by_weights(item.est_cost_minor, [claimed, missing])
+                item.est_cost_minor = kept
             item.quantity = claimed
     item.done_at = utcnow()
     session.add(item)
@@ -345,7 +335,11 @@ def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
 
 
 def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
-    """Undo "done" (host only): claims and quantity can change again. Repeating is harmless."""
+    """Undo "done" (host only): claims and quantity can change again. Repeating is harmless.
+
+    Not a full undo: units dropped when the host closed it don't come back (raise the
+    quantity with update_item if they're needed after all).
+    """
     item, membership = _get_item(session, actor_id, item_id)
     if membership.role != Role.HOST:
         raise Forbidden("Only the host can reopen an item.")
@@ -358,10 +352,16 @@ def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
 
 
 def delete_item(session: Session, actor_id: str, item_id: str) -> str:
-    """Delete an item and its claims (whoever added it, or the host). Returns its name."""
+    """Delete an item and its claims (whoever added it, or the host). Returns its name.
+    A done item records who brought what (and, from M4, what was paid): it must be
+    reopened by the host first."""
     item, membership = _get_item(session, actor_id, item_id)
     _require_owner_or_host(item, membership, actor_id, "delete")
     _lock(session, item)  # no claim can sneak in while we delete
+    if item.done_at is not None:
+        raise Conflict(
+            f"'{item.name}' is done; the host can reopen it first if it really should go."
+        )
     name = item.name
     for claim in session.exec(select(Claim).where(Claim.item_id == item.id)).all():
         session.delete(claim)
@@ -372,14 +372,24 @@ def delete_item(session: Session, actor_id: str, item_id: str) -> str:
 
 def delete_claims_of_user(session: Session, event_id: str, user_id: str) -> None:
     """Used when a guest is removed: their claims on NOT-done items go back to the list.
-    Claims on done items stay: they record who actually brought what."""
-    rows = session.exec(
-        select(Claim, Item)
+    Claims on done items stay: they record who actually brought what.
+
+    Lock first, then read (CLAUDE.md): find the items, lock them in id order (a fixed
+    order, so two removals at once can't deadlock), and only then read the claims.
+    """
+    item_ids = session.exec(
+        select(Claim.item_id)
         .join(Item, col(Item.id) == col(Claim.item_id))
         .where(Claim.user_id == user_id, Item.event_id == event_id)
+        .distinct()
+        .order_by(col(Claim.item_id))
     ).all()
-    for claim, item in rows:
+    for item_id in item_ids:
+        item = session.get(Item, item_id)
+        if item is None:  # pragma: no cover - deleted between the two statements
+            continue
         _lock(session, item)
-        if item.done_at is None:
+        claim = _my_claim(session, item.id, user_id)
+        if claim is not None and item.done_at is None:
             session.delete(claim)
     session.flush()

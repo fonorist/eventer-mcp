@@ -209,18 +209,18 @@ async def test_guest_cannot_delete_someone_elses_item(app: Harness) -> None:
     assert_tool_error(result, "Only the person who added")
 
 
-async def test_unclaim_tool(app: Harness) -> None:
+async def test_claiming_zero_drops_my_claim(app: Harness) -> None:
     # Arrange
     event_id = await _party(app)
     chips = await _add(app, "Dana", event_id, name="Chips")
     await app.ok("claim_item", "Dana", item_id=chips)
 
     # Act
-    result = await app.ok("unclaim_item", "Dana", item_id=chips)
+    result = await app.ok("claim_item", "Dana", item_id=chips, quantity=0)
 
     # Assert
     assert (result["summary"], result["item"]["status"]) == (
-        "You're no longer bringing 'Chips'.",
+        "You're no longer bringing 'Chips'. 1 still unclaimed.",
         "open",
     )
 

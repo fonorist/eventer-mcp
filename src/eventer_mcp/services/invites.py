@@ -31,12 +31,13 @@ def default_expiry(event_date: date) -> datetime:
 
 
 def extend_invites_for_new_date(session: Session, event_id: str, new_date: date) -> None:
-    """The event moved: stretch every still-valid invite so it covers the new date.
-    Never shortens one, and never touches expired invites (the host made those end)."""
+    """The event moved: stretch still-valid AUTOMATIC invites so they cover the new date.
+    Never shortens one, never revives an expired one, and never touches an expiry the
+    host chose explicitly (a deliberately short code stays short)."""
     now = utcnow()
     target = default_expiry(new_date)
     for invite in session.exec(select(Invite).where(Invite.event_id == event_id)).all():
-        if now < invite.expires_at < target:
+        if invite.auto_expiry and now < invite.expires_at < target:
             invite.expires_at = target
             session.add(invite)
     session.flush()
@@ -89,6 +90,7 @@ def create_invite(
         event_id=event_id,
         created_by=actor_id,
         max_uses=max_uses,
+        auto_expiry=expires_in_days is None,
         expires_at=(
             default_expiry(event.event_date)
             if expires_in_days is None

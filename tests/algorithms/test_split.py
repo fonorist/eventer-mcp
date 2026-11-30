@@ -43,5 +43,5 @@ def test_always_exact_and_within_one_agora_of_fair(total: int, weights: list[int
 
     # Assert - adds up exactly; each share within 1 of its exact proportion
     exact = [total * w / sum(weights) for w in weights]
-    assert sum(shares) == total
-    assert all(abs(s - e) < 1 for s, e in zip(shares, exact, strict=True))
+    fair = all(abs(s - e) < 1 for s, e in zip(shares, exact, strict=True))
+    assert (sum(shares), fair) == (total, True)

@@ -9,6 +9,8 @@ from eventer_mcp.models import Membership, Role
 from eventer_mcp.services.events import create_event
 from eventer_mcp.services.users import create_user
 
+from .helpers import AddGuest, NewEvent, NewUser, Party
+
 
 @pytest.fixture
 def new_user(session: Session) -> Callable[[str], str]:
@@ -42,11 +44,7 @@ def new_event(session: Session) -> Callable[[str], str]:
 
 
 @pytest.fixture
-def party(
-    new_user: Callable[[str], str],
-    new_event: Callable[[str], str],
-    add_guest: Callable[[str, str], None],
-) -> dict[str, str]:
+def party(new_user: NewUser, new_event: NewEvent, add_guest: AddGuest) -> Party:
     """George hosts; Dana and Alex are guests. Returns their ids and the event id."""
     george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
     event_id = new_event(george)

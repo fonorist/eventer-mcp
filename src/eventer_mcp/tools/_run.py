@@ -22,7 +22,8 @@ def is_race(error: DBAPIError) -> bool:
 
     - a UNIQUE clash (two identical inserts at the same instant). Postgres reports it as
       SQLSTATE 23505; SQLite as "UNIQUE constraint failed".
-    - "database is locked" (SQLite: another writer held the file longer than 5 s).
+    - "database is locked" (SQLite: another writer held the file longer than 5 s), or a
+      Postgres deadlock / serialization failure.
 
     Everything else - a foreign-key or CHECK failure, a missing table - is a BUG: it
     fails the same way every time, so it must not be disguised as "try again".
@@ -32,7 +33,10 @@ def is_race(error: DBAPIError) -> bool:
         sqlstate = getattr(driver_error, "sqlstate", None)
         return sqlstate == "23505" or "UNIQUE constraint failed" in str(driver_error)
     if isinstance(error, OperationalError):
-        return "database is locked" in str(driver_error)
+        # SQLite: the 5 s lock wait ran out. Postgres: deadlock (40P01) or a serialization
+        # failure (40001) - the database aborted one of two clashing transactions.
+        sqlstate = getattr(driver_error, "sqlstate", None)
+        return "database is locked" in str(driver_error) or sqlstate in ("40P01", "40001")
     return False  # pragma: no cover - only Integrity/Operational errors are passed in
 
 

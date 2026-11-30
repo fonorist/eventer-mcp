@@ -16,10 +16,6 @@ OVERWRITES = ToolAnnotations(
 UPDATES_MINE = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
 )
-# Takes back something of the caller's (e.g. a claim); a second call fails (nothing left).
-UNDOES_MINE = ToolAnnotations(
-    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
-)
 # Safe to repeat, adds/sets something (e.g. joining, marking done).
 IDEMPOTENT_ADD = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False

@@ -129,7 +129,10 @@ class Invite(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", index=True)
     created_by: str = Field(foreign_key="user.id")
     created_at: datetime = _timestamp()
-    expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires (default 30 days)
+    expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires
+    # True = expiry was chosen automatically (covers the event), so moving the event
+    # later may extend it. False = the host chose it: never changed for them.
+    auto_expiry: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
     max_uses: int | None = Field(default=None)  # None = unlimited
     uses: int = Field(default=0)
 
