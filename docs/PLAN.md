@@ -182,7 +182,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M3 — Secret Santa (3 sessions, → Dec 4)
 
-- [ ] **3.1 Draw algorithm.** `algorithms/santa.py`: `draw(participants, exclusions, rng) -> dict[giver, receiver]`, shuffle + backtracking, `NoValidAssignment` error. ✅ unit tests + hypothesis: it's a permutation, nobody draws self, no excluded pair, same seed → same result.
+- [x] **3.1 Draw algorithm.** `algorithms/santa.py` (pure, seedable): `draw_circle(participants, exclusions, rng)` → ONE circle, no self, no excluded pair (symmetric), `NoValidAssignment` on impossible input (fast checks + search budget, never hangs); `remove_from_circle` (only the leaver's giver changes; else ~3-person fix; else NoValidAssignment) and `insert_into_circle` (only one giver changes). ✅ unit + hypothesis: one cycle covering everyone, no self, no exclusions, same seed → same result, repairs change as few targets as promised.
 - [ ] **3.2 Santa services.** Models; `santa_setup`, `set_wishlist`, `santa_draw`, `santa_reset(confirm)`, `santa_status`, `my_santa_target`. ✅ tests incl. draw twice refused.
 - [ ] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)*
 - [ ] **3.4 Tools + e2e.** `tools/santa.py`. ✅ scenario 6 in Claude Desktop.

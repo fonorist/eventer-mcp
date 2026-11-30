@@ -164,6 +164,17 @@ Items (decided 2026-11-30, after the M2 review):
   still pays for beef). `excludes` stays visible to all members.
 - Moving the event date later extends still-valid invites to cover the new date (never shortens).
 
+Secret Santa (decided 2026-11-30):
+- The draw is ONE BIG CIRCLE (A→B→C→…→A): no two people simply swap gifts. Exclusions (e.g. couples) are symmetric
+  and always respected.
+- Everyone in the event takes part by default; each guest can opt out (or back in) themselves. Guests joining before
+  the draw are included automatically.
+- Changes after the draw REPAIR the circle instead of redrawing: someone leaving → only their giver gets a new target
+  (if an exclusion blocks that, the smallest other change, ~3 people); someone joining → slotted in, only one person's
+  target changes. Only if no repair is possible does the host have to redraw.
+- A wishlist is visible only to that person's Santa (with their name). Nobody — not even the host — ever sees another
+  person's pair, in any tool, resource or error message.
+
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").
 
