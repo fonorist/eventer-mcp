@@ -13,7 +13,7 @@ Use it from Claude Desktop / Claude Code, or as the tool layer of an AI event ag
 |---|---|
 | Events & invites | `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event` |
 | Guests | `list_guests`, `update_my_membership`, `remove_guest` |
-| Items & shopping | `add_item`, `update_item`, `claim_item`, `unclaim_item`, `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list` |
+| Items & shopping | `add_item`, `update_item`, `claim_item` (sets your total; 0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list` |
 
 Coming: Secret Santa (M3), expenses & settle-up with fair splitting (M4), hosted HTTP + Postgres (M6).
 

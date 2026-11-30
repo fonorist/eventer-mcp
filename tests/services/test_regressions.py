@@ -234,3 +234,30 @@ def test_n1_default_expiry_invites_still_follow_the_event(
     # Assert
     stored = session.get(Invite, invite.code)
     assert stored is not None and stored.expires_at.date() == new_date + timedelta(days=2)
+
+
+def test_reopening_drops_claims_of_people_no_longer_in_the_event(
+    session: Session, party: Party
+) -> None:
+    # Arrange - Dana brought the wine, then was removed (her claim on the done item stays)
+    item_id = items.add_item(session, party["george"], party["event"], name="Wine").view.item.id
+    items.claim_item(session, party["dana"], item_id)
+    items.mark_item_done(session, party["dana"], item_id)
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act
+    view = items.reopen_item(session, party["george"], item_id)
+
+    # Assert - her unit is open again; nobody is stuck with an ex-guest's claim
+    assert (view.claims, view.remaining) == ([], 1)
+
+
+def test_dropping_a_claim_i_never_had_says_so(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = items.add_item(session, party["george"], party["event"], name="Ice").view.item.id
+
+    # Act
+    outcome = items.claim_item(session, party["dana"], item_id, 0)
+
+    # Assert - harmless, and the caller can tell nothing changed
+    assert (outcome.my_quantity, outcome.had_claim) == (0, False)

@@ -123,10 +123,10 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `remove_guest(event_id, user_id)` | host | destructive, **final in v1** (removed guests can't rejoin; no undo) |
 | Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?, contains?)` | member | same-name hint; `pork` adds `meat` |
 | | `update_item(item_id, name?, quantity?, unit?, category?, est_cost?, contains?)` | creator or host | quantity ≥ claimed; frozen while done |
-| | `claim_item(item_id, quantity?)` / `unclaim_item(item_id)` | member | claim SETS your total (0 = drop) |
+| | `claim_item(item_id, quantity?)` | member | SETS your total; omit = everything left; 0 = drop (no separate unclaim tool) |
 | | `mark_item_done(item_id)` | claimer (fully claimed) or host | host closing: drops the rest / brought it |
-| | `reopen_item(item_id)` | host | undo done |
-| | `delete_item(item_id)` | creator or host | destructive |
+| | `reopen_item(item_id)` | host | undo done; drops removed guests' claims; dropped units stay dropped |
+| | `delete_item(item_id)` | creator or host | destructive; refused while done (reopen first) |
 | | `shopping_list(event_id, group_by="assignee"\|"category", only_open?)` | member | totals of est. cost |
 | Santa | `santa_setup(event_id, budget?, participants?, exclusions?)` | host | default participants = all members |
 | | `santa_draw(event_id)` | host | refuses if already drawn unless `santa_reset(confirm=True)` first |

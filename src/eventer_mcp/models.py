@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, TypeDecorator, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, TypeDecorator, false, text
 from sqlalchemy import Enum as SAEnum
 from sqlmodel import Field, SQLModel
 
@@ -132,7 +132,7 @@ class Invite(SQLModel, table=True):
     expires_at: datetime = Field(sa_type=UTCDateTime)  # every invite expires
     # True = expiry was chosen automatically (covers the event), so moving the event
     # later may extend it. False = the host chose it: never changed for them.
-    auto_expiry: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    auto_expiry: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     max_uses: int | None = Field(default=None)  # None = unlimited
     uses: int = Field(default=0)
 

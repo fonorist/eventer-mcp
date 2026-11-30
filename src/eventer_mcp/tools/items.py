@@ -140,12 +140,15 @@ def register(mcp: MCPServer) -> None:
                 if view.remaining
                 else "It's fully covered now."
             )
-            mine = (
-                f"You're bringing {_units(outcome.my_quantity, view.item.unit)} of "
-                f"'{view.item.name}'."
-                if outcome.my_quantity
-                else f"You're no longer bringing '{view.item.name}'."
-            )
+            if outcome.my_quantity:
+                mine = (
+                    f"You're bringing {_units(outcome.my_quantity, view.item.unit)} of "
+                    f"'{view.item.name}'."
+                )
+            elif outcome.had_claim:
+                mine = f"You're no longer bringing '{view.item.name}'."
+            else:
+                mine = f"You weren't bringing '{view.item.name}'; nothing changed."
             return schemas.ItemResult(
                 summary=f"{mine} {left}",
                 item=schemas.item_out(view),

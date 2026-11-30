@@ -89,6 +89,7 @@ class AddedItem:
 class ClaimOutcome:
     view: ItemView
     my_quantity: int  # how many the caller now brings in total (0 = none)
+    had_claim: bool  # did the caller have a claim before this call?
 
 
 # --- helpers ---------------------------------------------------------------------
@@ -283,7 +284,7 @@ def claim_item(
     others = claimed_total(session, item.id) - my_now  # 2. ... then count
     available = item.quantity - others  # the most I can bring in total
     if quantity is None:
-        if available <= my_now and my_now == 0:
+        if my_now == 0 and available <= 0:
             raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
         target = available  # if I already hold everything, this changes nothing (safe retry)
     else:
@@ -300,7 +301,9 @@ def claim_item(
         mine.quantity = target
         session.add(mine)
     session.flush()
-    return ClaimOutcome(view=item_view(session, item), my_quantity=target)
+    return ClaimOutcome(
+        view=item_view(session, item), my_quantity=target, had_claim=mine is not None
+    )
 
 
 def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
@@ -336,6 +339,7 @@ def mark_item_done(session: Session, actor_id: str, item_id: str) -> ItemView:
 
 def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
     """Undo "done" (host only): claims and quantity can change again. Repeating is harmless.
+    Claims of removed guests are dropped (their units become unclaimed).
 
     Not a full undo: units dropped when the host closed it don't come back (raise the
     quantity with update_item if they're needed after all).
@@ -346,6 +350,13 @@ def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
     _lock(session, item)
     if item.done_at is not None:
         item.done_at = None
+        # Claims of people no longer in the event were kept only as a record of who
+        # brought it. Now it's live again, so they go: nobody else could remove them.
+        members = select(Membership.user_id).where(Membership.event_id == item.event_id)
+        for claim in session.exec(
+            select(Claim).where(Claim.item_id == item.id, col(Claim.user_id).not_in(members))
+        ).all():
+            session.delete(claim)
         session.add(item)
         session.flush()
     return item_view(session, item)

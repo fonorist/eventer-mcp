@@ -6,15 +6,14 @@ transaction (tools/_run.py), so nothing is read after the session closes.
 """
 
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel
 
 from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
-from eventer_mcp.services.items import ItemView
-from eventer_mcp.services.shopping import ShoppingList
+from eventer_mcp.services.items import ItemStatus, ItemView
+from eventer_mcp.services.shopping import GroupBy, GroupKind, ShoppingList
 
 
 class EventOut(BaseModel):
@@ -146,7 +145,7 @@ class ItemOut(BaseModel):
     est_cost: str | None  # formatted estimate for the whole quantity, e.g. "₪120.00"
     est_cost_minor: int | None
     contains: list[str]  # consumption labels, e.g. ["alcohol"]
-    status: Literal["open", "partly_claimed", "claimed", "done"]
+    status: ItemStatus
     claimed: int
     remaining: int
     claims: list[ClaimOut]
@@ -168,14 +167,14 @@ class ShoppingLineOut(BaseModel):
     name: str
     quantity: int
     unit: str | None
-    status: Literal["open", "partly_claimed", "claimed", "done"]
+    status: ItemStatus
     est_cost: str | None
     contains: list[str]
     bringers: list[str]  # category view: e.g. ["Dana x1"]
 
 
 class ShoppingGroupOut(BaseModel):
-    kind: Literal["person", "unclaimed", "category"]
+    kind: GroupKind
     label: str  # display name, "Unclaimed", or the category
     user_id: str | None  # set for kind="person"
     lines: list[ShoppingLineOut]
@@ -185,7 +184,7 @@ class ShoppingGroupOut(BaseModel):
 
 class ShoppingListResult(BaseModel):
     summary: str
-    group_by: Literal["assignee", "category"]
+    group_by: GroupBy
     currency: str
     groups: list[ShoppingGroupOut]
     est_total: str

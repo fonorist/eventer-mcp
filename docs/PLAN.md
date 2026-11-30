@@ -172,7 +172,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M2 — Items & shopping list (2 sessions, → Dec 1) — in progress (code done, review fixes done; Claude Desktop check + merge left)
 
-- [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
+- [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item` (later folded into `claim_item(0)`), `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
 - [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
 - [ ] **2.3 Labels, update_item, tools + e2e.** (code + review fixes done; ✅ Claude Desktop check still open)
   - Consumption labels (fixed list: `meat`, `fish`, `pork`, `alcohol`, `dairy`): `Item.contains` (set by whoever adds/updates the item; the model suggests them, e.g. wine → alcohol) and `Membership.excludes` (set via `join_event` / `update_my_membership`; e.g. vegetarian → meat, fish, pork). Free-text `dietary` stays for details. Unknown labels refused with the list.
@@ -203,9 +203,9 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
 - [ ] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup.
-- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401.
+- [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401. Known rare race to close here (many concurrent users): a guest claiming an item while being removed can keep that claim — fix by deleting the membership first (takes its lock) and re-checking membership in `claim_item` after `_lock`.
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
-- [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green.
+- [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green. Use **psycopg 3** (`psycopg[binary]`): `is_race` reads `.sqlstate` (psycopg2 has `.pgcode` instead, which would silently never match). First migration: add server defaults (`contains`, `excludes`, `auto_expiry`).
 - [ ] **6.4 Docker + deploy.** Dockerfile (uv, non-root, uvicorn), secrets set on host. **[OK]** before deploying. ✅ two users edit the same event through the hosted URL.
 
 - [ ] **6.5 (stretch) Row-level security for Santa pairs.** Postgres RLS on `santapair`: the server sets the caller per request (`SET LOCAL app.user_id = …`) and a policy lets a user read only rows where `giver_id` = that user. A bug in our code then still can't leak someone else's pair (privacy in two layers). ✅ test: a raw `SELECT * FROM santapair` as user A returns only A's row. *Only if M6 is on time; first thing to cut.*
