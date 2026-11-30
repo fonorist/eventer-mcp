@@ -151,7 +151,12 @@ def register(mcp: MCPServer) -> None:
         max_uses: Annotated[
             int | None, Field(description="How many people can use it. Omit for unlimited.")
         ] = None,
-        expires_in_days: Annotated[int, Field(description="1-365, default 30")] = 30,
+        expires_in_days: Annotated[
+            int | None,
+            Field(
+                description="1-365. Omit: valid until the day after the event (at least 30 days)."
+            ),
+        ] = None,
     ) -> schemas.InviteResult:
         """Create an invite code guests can use to join the event. Host only."""
 

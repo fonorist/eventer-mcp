@@ -123,7 +123,7 @@ def register(mcp: MCPServer) -> None:
             int | None, Field(description="How many you'll bring. Omit to take everything left.")
         ] = None,
     ) -> schemas.ItemResult:
-        """ "I'll bring it": reserve all or part of an item. No price needed now.
+        """Reserve all or part of an item ("I'll bring it"). No price needed now.
 
         Claiming the same item again adds to your claim.
         """
