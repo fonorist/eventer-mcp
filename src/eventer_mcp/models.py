@@ -31,6 +31,7 @@ ITEM_NAME_MAX = 100
 UNIT_MAX = 20
 CATEGORY_MAX = 40
 LABELS_MAX = 200  # comma-separated labels, see labels.py
+WISHLIST_MAX = 500
 INVITE_CODE_MAX = 12
 
 
@@ -228,3 +229,55 @@ class Claim(SQLModel, table=True):
     user_id: str = Field(foreign_key="user.id", primary_key=True, index=True)
     quantity: int
     created_at: datetime = _timestamp()
+
+
+# --- Secret Santa ----------------------------------------------------------------
+# Optional per event: these rows exist only after the host runs santa_setup.
+
+
+class SantaConfig(SQLModel, table=True):
+    """Santa settings for one event. "Drawn" = drawn_at is set (one source of truth)."""
+
+    __table_args__ = (CheckConstraint("budget_minor >= 0", name="santa_budget_not_negative"),)
+
+    event_id: str = Field(foreign_key="event.id", primary_key=True)
+    budget_minor: int | None = Field(default=None, sa_type=BigInteger)  # per gift; None = no limit
+    drawn_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
+    created_at: datetime = _timestamp()
+    # Bumped by every Santa change: updating it is how a change takes the Santa lock
+    # first (services/santa.py, "lock, then read").
+    updated_at: datetime = _timestamp()
+
+
+class SantaParticipant(SQLModel, table=True):
+    """A member's Santa entry. Everyone is in by default (active); they can opt out.
+    The row (and wishlist) is kept when someone opts out, so opting back in is easy."""
+
+    event_id: str = Field(foreign_key="event.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True)
+    active: bool = Field(default=True)
+    # Optional: with none, their Santa sees "no wishlist - surprise them".
+    # Visible ONLY to this person's Santa.
+    wishlist: str | None = Field(default=None, max_length=WISHLIST_MAX)
+
+
+class SantaExclusion(SQLModel, table=True):
+    """Two people who must not draw each other (e.g. a couple). Stored once, with
+    user_a < user_b, and applied in both directions."""
+
+    __table_args__ = (CheckConstraint("user_a < user_b", name="santa_exclusion_ordered"),)
+
+    event_id: str = Field(foreign_key="event.id", primary_key=True)
+    user_a: str = Field(foreign_key="user.id", primary_key=True)
+    user_b: str = Field(foreign_key="user.id", primary_key=True)
+
+
+class SantaPair(SQLModel, table=True):
+    """giver -> receiver. SECRET: only ever returned to the giver, about their own
+    receiver. Never to the receiver, other members, or the host."""
+
+    __table_args__ = (Index("one_giver_per_receiver", "event_id", "receiver_id", unique=True),)
+
+    event_id: str = Field(foreign_key="event.id", primary_key=True)
+    giver_id: str = Field(foreign_key="user.id", primary_key=True)
+    receiver_id: str = Field(foreign_key="user.id")
