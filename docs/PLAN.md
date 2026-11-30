@@ -76,32 +76,39 @@ Use the v2 docs: https://py.sdk.modelcontextprotocol.io/ (Tools, Structured Outp
 ### 1.4 Data & conventions
 
 - Data model: see brief §7 (unchanged).
-- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 8 chars (~10¹², hard to brute-force), uppercase, no look-alikes (no 0/O/1/I), expire after 30 days by default.
+- IDs: prefix + 6 random lowercase base32 chars: `usr_`, `evt_`, `itm_`, `exp_`, `pay_`. Invite codes: 8 chars (~10¹², hard to brute-force), uppercase, no look-alikes (no 0/O/1/I). Default expiry: until the day after the event (min 30, max 365 days); moving the event later extends active codes.
 - Money: integer agorot + currency (default `ILS`), 64-bit columns, max 10,000,000 per amount. Input accepts `"340"`, `340`, `"12.50"`, `"1,500"` → parsed with `Decimal`; a comma anywhere but a thousands position (`"12,50"`) is refused, never guessed. Output gives both `amount_minor` and `"₪340.00"`.
 - Dates: ISO `YYYY-MM-DD`; timestamps stored UTC.
 - DB: sync SQLModel engine. Local default path: `%USERPROFILE%\.eventer-mcp\eventer.db` (via `platformdirs` or `Path.home()`), override with `DATABASE_URL`. Tables via `create_all` until M6, then Alembic.
-- Errors (`errors.py`): `NotFound`, `Forbidden`, `Conflict`, `InvalidInput` → all subclass `DomainError`.
+- Errors (`errors.py`): `NotFound`, `Forbidden`, `Conflict`, `InvalidInput`, `Unauthenticated` → all subclass `DomainError`.
+- Items: status (open / partly_claimed / claimed / done) is derived from claims + `done_at`, never stored. `claim_item(N)` SETS the caller's total. Every change to an item or its claims: lock (UPDATE `updated_at`) → refresh → check → write.
+- Consumption labels (`labels.py`): `meat, fish, pork, alcohol, dairy`; items `contains`, members `excludes`; item `pork` implies `meat`. Stored as text, so a new label = one enum line.
+- Money splits: `algorithms/split.py` (largest remainder, exact to the agora) — shopping-list estimates now, expenses in M4.
 
 ### 1.5 Repo layout
 
+✅ = exists, the rest is planned.
+
 ```
 eventer-mcp/
-├─ pyproject.toml          deps, [project.scripts] eventer-mcp = "eventer_mcp.cli:main", ruff/pyright/pytest config
-├─ README.md  LICENSE (MIT)  CLAUDE.md  .gitignore  .env.example
-├─ docs/  PLAN.md  EVENT_MCP_BRIEF.md  architecture.png (M7)
+├─ pyproject.toml ✅       deps, [project.scripts] eventer-mcp = "eventer_mcp.cli:main", ruff/pyright/pytest/coverage config
+├─ README.md ✅  LICENSE ✅  CLAUDE.md ✅  .gitignore ✅  .env.example ✅
+├─ docs/  PLAN.md ✅  EVENT_MCP_BRIEF.md ✅  architecture.png (M7)
 ├─ server.json  Dockerfile  (M6–M7)
-├─ .github/workflows/ci.yml
+├─ .github/workflows/ci.yml ✅
 ├─ src/eventer_mcp/
-│  ├─ app.py               builds MCPServer, registers tools/resources/prompts
-│  ├─ cli.py               run --transport stdio|http, user create
-│  ├─ config.py            settings from env
-│  ├─ db.py  models.py  schemas.py  errors.py  ids.py  money.py  tokens.py  identity.py
-│  ├─ tools/      events.py  items.py  santa.py  expenses.py  resources.py  prompts.py
-│  ├─ services/   users.py  events.py  items.py  santa.py  expenses.py  _perms.py
-│  └─ algorithms/ santa.py  split.py  settle.py
+│  ├─ app.py ✅            builds MCPServer, registers tools (resources/prompts in M5)
+│  ├─ cli.py ✅            run --transport stdio|http, user create
+│  ├─ runtime.py ✅        settings + transport + engine, built by cli.py before serving
+│  ├─ config.py ✅  db.py ✅  models.py ✅  schemas.py ✅  errors.py ✅
+│  ├─ ids.py ✅  money.py ✅  tokens.py ✅  identity.py ✅  labels.py ✅
+│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py  expenses.py  resources.py  prompts.py
+│  ├─ services/   _perms.py ✅  _validate.py ✅  users.py ✅  events.py ✅  invites.py ✅  guests.py ✅
+│  │              items.py ✅  shopping.py ✅  santa.py  expenses.py
+│  └─ algorithms/ split.py ✅  santa.py  settle.py
 └─ tests/
-   ├─ conftest.py           in-memory SQLite session, user factory, MCP client fixture
-   ├─ algorithms/  services/  e2e/
+   ├─ conftest.py ✅        safety net (in-memory DB), engine/session fixtures
+   ├─ unit/ ✅  algorithms/ ✅  services/ ✅ (helpers.py, shared fixtures)  e2e/ ✅ (harness.py: real tokens)
 ```
 
 ---
@@ -163,7 +170,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
     - Run scenarios 1–2 for real; fix tool descriptions/messages Claude misreads.
     - ✅ scenarios 1–2 work; PR `m1-events` → `main` green on Ubuntu + Windows; merged = **M1 done**.
 
-### M2 — Items & shopping list (2 sessions, → Dec 1)
+### M2 — Items & shopping list (2 sessions, → Dec 1) — in progress (code done, review fixes done; Claude Desktop check + merge left)
 
 - [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
 - [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
@@ -232,6 +239,10 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 **Workflow:** one branch + PR per milestone; merge only when CI is green. Before merging, ask Claude Code to review the diff.
 
 **Bugs:** found a bug by hand? First write a test that fails because of it, then fix. It can never come back silently.
+
+**Tests of tests (mutation check):** for every race/concurrency or bug-reproduction test, temporarily put the naive/buggy code back and confirm the test FAILS. Done for: invite last spot, last bottle (thread + barrier), stale item after lock.
+
+**Independent review:** a separate reviewer agent reviews each PR before merge; Claude fixes, the reviewer only reviews.
 
 **Final check (before M7 publish):**
 1. Fresh clone → `uv sync` → all checks green.

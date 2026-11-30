@@ -2,7 +2,8 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status: spec + plan agreed 2026-11-23, no code yet. Target ship date: ~2026-12-15 (evenings, ~2.5 h).
+> Status (2026-11-30): M0 + M1 merged; M2 (items, shopping list, labels) done on branch `m2-items`, awaiting Claude Desktop check + merge.
+> Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---
 
@@ -116,13 +117,15 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `get_event(event_id)` | member | summary: guests, item stats, budget used, santa status |
 | | `update_event(event_id, …)` | host | |
 | | `create_invite(event_id, max_uses?, expires_in_days?)` | host | returns code |
-| | `join_event(invite_code, dietary?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
+| | `join_event(invite_code, dietary?, excludes?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
 | Guests | `list_guests(event_id)` | member | includes dietary |
-| | `update_my_membership(event_id, dietary?, notes?)` | member | |
+| | `update_my_membership(event_id, dietary?, notes?, excludes?)` | member | |
 | | `remove_guest(event_id, user_id)` | host | destructive, **final in v1** (removed guests can't rejoin; no undo) |
-| Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?)` | member | dedupe hint if same name exists |
-| | `claim_item(item_id, quantity?)` / `unclaim_item(item_id)` | member | partial claims allowed |
-| | `mark_item_done(item_id)` | claimer or host | |
+| Items | `add_item(event_id, name, quantity, unit?, category?, est_cost?, contains?)` | member | same-name hint; `pork` adds `meat` |
+| | `update_item(item_id, name?, quantity?, unit?, category?, est_cost?, contains?)` | creator or host | quantity ≥ claimed; frozen while done |
+| | `claim_item(item_id, quantity?)` / `unclaim_item(item_id)` | member | claim SETS your total (0 = drop) |
+| | `mark_item_done(item_id)` | claimer (fully claimed) or host | host closing: drops the rest / brought it |
+| | `reopen_item(item_id)` | host | undo done |
 | | `delete_item(item_id)` | creator or host | destructive |
 | | `shopping_list(event_id, group_by="assignee"\|"category", only_open?)` | member | totals of est. cost |
 | Santa | `santa_setup(event_id, budget?, participants?, exclusions?)` | host | default participants = all members |
