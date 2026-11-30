@@ -81,11 +81,11 @@ Rules:
 - **User**: id, display_name, token_hash, created_at
 - **Event**: id, title, event_date, location, budget_minor, currency, notes, created_at (the host is stored only as Membership.role = host; one host per event, enforced by a unique index)
 - **Invite**: code, event_id, created_by, expires_at, max_uses, uses
-- **Membership**: event_id, user_id, role (host|guest), dietary, notes, joined_at
+- **Membership**: event_id, user_id, role (host|guest), dietary (free text), excludes (labels this person doesn't consume), notes, joined_at
 - **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests; removal is final in v1)
-- **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, created_by, status (open|claimed|done)
+- **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, contains (labels), created_by, created_at, updated_at, done_at (status is derived from claims + done_at)
 - **Claim**: item_id, user_id, quantity
-- **Expense**: id, event_id, paid_by, amount_minor, description, created_at
+- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at
 - **ExpenseShare**: expense_id, user_id, share_minor (sum == amount; distribute remainder deterministically)
 - **Payment**: id, event_id, from_user, to_user, amount_minor, created_at
 - **SantaConfig**: event_id, budget_minor, status (setup|drawn), drawn_at
@@ -145,6 +145,12 @@ Privacy rule to test hard: no tool, resource or error message may leak another p
 Display names (decided 2026-11-29): a user's name is set once, when the user is created (`eventer-mcp user create
 --name`, or Project 2's admin endpoint). There is no rename tool in v1 (prevents impersonation); the auto-created local
 user is called "Me".
+
+Fair splitting (decided 2026-11-30): consumption labels from a fixed list (`meat`, `fish`, `pork`, `alcohol`,
+`dairy`). Items and expenses say what they contain; members say what they don't consume. By default an expense is
+split only among members who consume it (wine without non-drinkers, meat without vegetarians). Explicit
+`split_among` / `exclude` override. The model translates plain language into labels; the server applies the rule.
+`mark_item_done(item_id, paid=…)` records the actual price as an expense linked to the item.
 
 Guest data visibility (decided 2026-11-28): **dietary needs are visible to every member** (needed to plan food);
 a guest's **notes are visible only to the host and that guest**. Non-members see nothing ("Event not found").

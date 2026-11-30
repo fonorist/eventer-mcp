@@ -166,8 +166,12 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M2 — Items & shopping list (2 sessions, → Dec 1)
 
 - [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item`, `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
-- [ ] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
-- [ ] **2.3 Tools + e2e.** `tools/items.py`. ✅ scenarios 3–4 in Claude Desktop.
+- [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
+- [ ] **2.3 Labels, update_item, tools + e2e.**
+  - Consumption labels (fixed list: `meat`, `fish`, `pork`, `alcohol`, `dairy`): `Item.contains` (set by whoever adds/updates the item; the model suggests them, e.g. wine → alcohol) and `Membership.excludes` (set via `join_event` / `update_my_membership`; e.g. vegetarian → meat, fish, pork). Free-text `dietary` stays for details. Unknown labels refused with the list.
+  - `update_item` (creator or host): name, quantity (not below what's claimed), unit, category, estimate, labels.
+  - `tools/items.py`: `add_item`, `update_item`, `claim_item`, `unclaim_item`, `mark_item_done`, `delete_item`, `shopping_list`. Lines show labels.
+  - ✅ scenarios 3–4 in Claude Desktop; labels round-trip in e2e tests.
 
 ### M3 — Secret Santa (3 sessions, → Dec 4)
 
@@ -179,7 +183,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M4 — Expenses & settle-up (3 sessions, → Dec 8)
 
 - [ ] **4.1 Algorithms.** `split.py`: even split, leftover agorot handed out in a fixed order. `settle.py`: greedy largest-debtor ↔ largest-creditor. ✅ tests + hypothesis: shares sum to amount; ≤ n−1 transfers; everyone ends at 0. *(Never cut.)*
-- [ ] **4.2 Expense services.** Models `Expense`, `ExpenseShare`, `Payment`; `add_expense` (`split_among` / `exclude`, default all members), `list_expenses`, `record_payment`. ✅ tests.
+- [ ] **4.2 Expense services.** Models `Expense` (optional link to an `Item`), `ExpenseShare`, `Payment`; `add_expense` (`split_among` / `exclude`, or labels → default split = members who consume it), `list_expenses`, `record_payment`. **Fair split:** a member whose `excludes` overlap the expense's labels doesn't share it (wine without the non-drinkers, meat without vegetarians); explicit `split_among`/`exclude` override; refuse if nobody is left. `mark_item_done(item_id, paid=…)` records the linked expense in the same transaction (payer = caller, labels from the item). Shopping list shows "estimated ₪120, paid ₪95". ✅ tests incl. label exclusions and "nobody left".
 - [ ] **4.3 Balances & settle-up services.** ✅ tests incl. payments reducing debts.
 - [ ] **4.4 Tools + e2e.** `tools/expenses.py`. ✅ scenario 5 in Claude Desktop.
 
