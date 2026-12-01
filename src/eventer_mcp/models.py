@@ -32,6 +32,7 @@ UNIT_MAX = 20
 CATEGORY_MAX = 40
 LABELS_MAX = 200  # comma-separated labels, see labels.py
 WISHLIST_MAX = 500
+EXPENSE_DESCRIPTION_MAX = 120
 INVITE_CODE_MAX = 12
 
 
@@ -285,3 +286,57 @@ class SantaPair(SQLModel, table=True):
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     giver_id: str = Field(foreign_key="user.id", primary_key=True)
     receiver_id: str = Field(foreign_key="user.id")
+
+
+# --- Expenses (M4) ------------------------------------------------------------------
+# Who shares an expense is NOT stored as amounts: it's worked out from the CURRENT members
+# every time (decided 2026-12-01): someone joining later shares "everyone" expenses too,
+# and a removed guest's shares move to the others. Only explicit choices are stored
+# (ExpenseSplit). services/expenses.py has the rules.
+
+
+class Expense(SQLModel, table=True):
+    """Money someone paid for the group: "Anna paid ₪340 for the meat"."""
+
+    __table_args__ = (CheckConstraint("amount_minor > 0", name="expense_amount_positive"),)
+
+    id: str = Field(default_factory=lambda: ids.new_id(ids.EXPENSE), primary_key=True)
+    event_id: str = Field(foreign_key="event.id", index=True)
+    paid_by: str = Field(foreign_key="user.id")  # always the caller who recorded it
+    amount_minor: int = Field(sa_type=BigInteger)
+    description: str = Field(max_length=EXPENSE_DESCRIPTION_MAX)
+    # Optional link to the item this paid for ("my 2 bottles of the wine").
+    item_id: str | None = Field(default=None, foreign_key="item.id", index=True)
+    # Labels like the item's (labels.py): people who don't consume them don't share it.
+    contains: str = Field(
+        default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
+    )
+    created_at: datetime = _timestamp()
+    updated_at: datetime = _timestamp()  # when it was last changed
+
+
+class ExpenseSplit(SQLModel, table=True):
+    """An explicit choice about who shares an expense.
+    shares=True rows: ONLY these people share it ("split between me and Dana").
+    shares=False rows: everyone EXCEPT these people ("everyone except Dana").
+    No rows: everyone who consumes it (by labels)."""
+
+    expense_id: str = Field(foreign_key="expense.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True)
+    shares: bool
+
+
+class Payment(SQLModel, table=True):
+    """Money sent back between two people: "Ben paid Anna ₪100"."""
+
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="payment_amount_positive"),
+        CheckConstraint("from_user <> to_user", name="payment_not_to_self"),
+    )
+
+    id: str = Field(default_factory=lambda: ids.new_id(ids.PAYMENT), primary_key=True)
+    event_id: str = Field(foreign_key="event.id", index=True)
+    from_user: str = Field(foreign_key="user.id")  # always the caller who recorded it
+    to_user: str = Field(foreign_key="user.id")
+    amount_minor: int = Field(sa_type=BigInteger)
+    created_at: datetime = _timestamp()

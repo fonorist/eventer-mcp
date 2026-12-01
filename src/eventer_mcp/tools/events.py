@@ -272,12 +272,20 @@ def register(mcp: MCPServer) -> None:
     ) -> schemas.DoneResult:
         """Remove a guest from the event. Host only. This is FINAL: they can't rejoin.
 
-        Always confirm with the user before calling: it can't be undone.
+        Their expenses and payments are deleted too, and their shares of shared costs
+        move to everyone else. Always confirm with the user before calling: it can't
+        be undone.
         """
 
         def action(session: Session, actor_id: str) -> schemas.DoneResult:
             removal = guests.remove_guest(session, actor_id, event_id, user_id)
             summary = f"Removed {removal.name} from the event."
+            if removal.expenses_deleted or removal.payments_deleted:
+                summary += (
+                    f" Deleted with them: {removal.expenses_deleted} expense(s) and"
+                    f" {removal.payments_deleted} payment(s); their shares of shared costs"
+                    " now go to everyone else."
+                )
             if removal.santa == "redrawn":
                 summary += (
                     " Secret Santa was drawn again for everyone still taking part - each"

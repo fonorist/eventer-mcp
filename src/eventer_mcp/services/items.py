@@ -35,6 +35,7 @@ from eventer_mcp.models import (
     UNIT_MAX,
     Claim,
     Event,
+    Expense,
     Item,
     Membership,
     Role,
@@ -99,6 +100,7 @@ def _check_quantity(quantity: int, *, allow_zero: bool = False) -> int:
     low = 0 if allow_zero else 1
     if not low <= quantity <= MAX_QUANTITY:
         raise InvalidInput(f"Quantity must be between {low} and {MAX_QUANTITY}.")
+
     return quantity
 
 
@@ -128,6 +130,7 @@ def claimed_total(session: Session, item_id: str) -> int:
     total = session.exec(
         select(func.coalesce(func.sum(Claim.quantity), 0)).where(Claim.item_id == item_id)
     ).one()
+
     return int(total)
 
 
@@ -148,6 +151,7 @@ def item_view(session: Session, item: Item) -> ItemView:
     if event is None:  # pragma: no cover - impossible: the foreign key guarantees it
         raise LookupError(f"Event {item.event_id} of item {item.id} is missing")
     status = derive_status(item.quantity, claimed, item.done_at)
+
     return ItemView(
         item=item,
         claims=claims,
@@ -376,6 +380,10 @@ def delete_item(session: Session, actor_id: str, item_id: str) -> str:
     name = item.name
     for claim in session.exec(select(Claim).where(Claim.item_id == item.id)).all():
         session.delete(claim)
+    # Money paid for it stays (it was really spent); the expenses just lose the link.
+    session.connection().execute(
+        update(Expense).where(col(Expense.item_id) == item.id).values(item_id=None)
+    )
     session.delete(item)
     session.flush()
     return name

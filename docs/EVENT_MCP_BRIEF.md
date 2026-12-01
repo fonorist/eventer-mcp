@@ -86,8 +86,10 @@ Rules:
 - **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests; removal is final in v1)
 - **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, contains (labels), created_by, created_at, updated_at, done_at (status is derived from claims + done_at)
 - **Claim**: item_id, user_id, quantity
-- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at
-- **ExpenseShare**: expense_id, user_id, share_minor (sum == amount; distribute remainder deterministically)
+- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at, updated_at
+- **ExpenseSplit**: expense_id, user_id, shares (true = "only these people", false = "everyone except these"). Shares are
+  never stored as amounts: they're worked out from the current members each time (split exactly, leftover agorot in
+  user-id order)
 - **Payment**: id, event_id, from_user, to_user, amount_minor, created_at
 - **SantaConfig**: event_id, budget_minor, drawn_at (set = drawn), updated_at (the Santa lock)
 - **SantaExclusion**: event_id, user_a, user_b (symmetric)
@@ -135,11 +137,12 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `set_santa_wishlist(event_id, wishlist)` | member | optional; '' removes it; only your Santa sees it |
 | | `set_santa_participation(event_id, take_part)` | member | opt out / back in; after the draw: opting out = fresh circle for everyone left, opting back in counts from the next draw |
 | | `santa_status(event_id)` | member | drawn yes/no, count in the round, count waiting for the next draw, small-group warning — never pairs |
-| Expenses | `add_expense(event_id, amount, description, split_among?, exclude?)` | member | payer = caller; default split = all members |
-| | `list_expenses(event_id)` | member | |
+| Expenses | `add_expense(event_id, amount, description?, contains?, split_among?, exclude?, item_id?)` | member | payer = caller; default split = members who consume it |
+| | `update_expense(expense_id, …)` / `delete_expense(expense_id)` | payer or host | `[]` clears split_among / exclude |
+| | `list_expenses(event_id)` | member | expenses with today's shares, and payments |
 | | `balances(event_id)` | member | net per person (expenses − shares ± payments) |
 | | `settle_up(event_id)` | member | minimal list of transfers |
-| | `record_payment(event_id, to_user, amount)` | member | payer = caller |
+| | `record_payment(event_id, to_user, amount)` / `delete_payment(payment_id)` | member / sender or host | payer = caller |
 
 **Resources:** `event://{event_id}/summary`, `event://{event_id}/shopping-list`
 **Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
@@ -154,7 +157,14 @@ Fair splitting (decided 2026-11-30): consumption labels from a fixed list (`meat
 `dairy`). Items and expenses say what they contain; members say what they don't consume. By default an expense is
 split only among members who consume it (wine without non-drinkers, meat without vegetarians). Explicit
 `split_among` / `exclude` override. The model translates plain language into labels; the server applies the rule.
-`mark_item_done(item_id, paid=…)` records the actual price as an expense linked to the item.
+Each person records what THEY paid for an item with `add_expense(item_id=…)` (labels from the item); the shopping
+list shows "estimated ₪120, paid ₪95".
+
+Expenses (decided 2026-12-01): shares follow the CURRENT members - someone joining later shares "everyone"
+expenses too, and changing what you consume changes your shares. Explicit `split_among` lists stay as named.
+If nobody is left to share an expense, the payer carries it. The payer or the host can edit or delete an expense;
+the sender or the host can delete a payment. Removing a guest deletes their expenses and payments (both
+directions); their shares move to everyone else. Every member sees every expense and payment.
 
 Items (decided 2026-11-30, after the M2 review):
 - `claim_item(quantity=N)` SETS the caller's total (safe to retry; smaller = reduce; 0 = drop).

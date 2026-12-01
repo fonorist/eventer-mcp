@@ -170,6 +170,7 @@ class ShoppingLineOut(BaseModel):
     unit: str | None
     status: ItemStatus
     est_cost: str | None
+    paid: str | None  # actually paid (expenses linked to the item); None = nothing recorded
     contains: list[str]
     bringers: list[str]  # category view: e.g. ["Dana x1"]
 
@@ -234,6 +235,7 @@ def shopping_list_result(result: ShoppingList) -> ShoppingListResult:
                     unit=line.unit,
                     status=line.status,
                     est_cost=_money(line.est_cost_minor, cur),
+                    paid=_money(line.paid_minor, cur),
                     contains=labels.as_list(line.contains),
                     bringers=[f"{b.display_name} x{b.quantity}" for b in line.bringers],
                 )

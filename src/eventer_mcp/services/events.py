@@ -15,8 +15,10 @@ from eventer_mcp.models import (
     LOCATION_MAX,
     TITLE_MAX,
     Event,
+    Expense,
     Item,
     Membership,
+    Payment,
     Role,
     SantaConfig,
     User,
@@ -105,14 +107,21 @@ def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
 def _has_amounts(session: Session, event: Event, *, ignore_event_budget: bool = False) -> bool:
     """Does the event hold any money amount (in its current currency)?
     ignore_event_budget: the same update replaces or clears the event budget anyway.
-    TODO(M4): expenses and payments are amounts too - add them here."""
+    Expenses and payments count too."""
     if event.budget_minor is not None and not ignore_event_budget:
         return True
     santa = session.get(SantaConfig, event.id)
     if santa is not None and santa.budget_minor is not None:
         return True
     priced = select(Item.id).where(Item.event_id == event.id, col(Item.est_cost_minor).is_not(None))
-    return session.exec(priced.limit(1)).first() is not None
+
+    if session.exec(priced.limit(1)).first() is not None:
+        return True
+
+    spent = select(Expense.id).where(Expense.event_id == event.id).limit(1)
+    sent = select(Payment.id).where(Payment.event_id == event.id).limit(1)
+
+    return session.exec(spent).first() is not None or session.exec(sent).first() is not None
 
 
 def update_event(

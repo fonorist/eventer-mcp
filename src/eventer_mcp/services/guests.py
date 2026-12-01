@@ -10,6 +10,7 @@ from eventer_mcp.errors import InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, MEMBER_NOTES_MAX, Membership, RemovedGuest, Role, User
 from eventer_mcp.services._perms import get_membership, require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text
+from eventer_mcp.services.expenses import on_member_removed as forget_their_money
 from eventer_mcp.services.items import delete_claims_of_user
 from eventer_mcp.services.santa import Redraw, on_member_removed
 
@@ -87,6 +88,8 @@ def update_my_membership(
 class Removal:
     name: str  # the removed guest's display name
     santa: Redraw | None  # Santa circle: 'redrawn' (fresh circle), 'cleared', or untouched
+    expenses_deleted: int  # their expenses, deleted with them (decided 2026-12-01)
+    payments_deleted: int  # payments to or from them, deleted too
 
 
 def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> Removal:
@@ -101,14 +104,23 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
     require_host(session, event_id, actor_id)
     if user_id == actor_id:
         raise InvalidInput("The host can't remove themselves from the event.")
+
     membership = get_membership(session, event_id, user_id)
     if membership is None:
         raise NotFound(f"No guest '{user_id}' in this event. Use list_guests to see who's in.")
+
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
     delete_claims_of_user(session, event_id, user_id)
     santa = on_member_removed(session, event_id, user_id)  # before the membership goes
+    money = forget_their_money(session, event_id, user_id)  # their shares move to the others
     session.delete(membership)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()
-    return Removal(name=name, santa=santa)
+
+    return Removal(
+        name=name,
+        santa=santa,
+        expenses_deleted=money.expenses,
+        payments_deleted=money.payments,
+    )
