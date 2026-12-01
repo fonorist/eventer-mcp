@@ -178,6 +178,13 @@ async def test_tool_hints_match_what_the_tools_do(app: Harness) -> None:
         "santa_draw": (False, False, False),  # works once
         "santa_reset": (False, True, True),
         "my_santa_target": (True, False, False),
+        "add_expense": (False, False, False),
+        "update_expense": (False, True, True),
+        "delete_expense": (False, True, False),
+        "list_expenses": (True, False, False),
+        "record_payment": (False, False, False),
+        "delete_payment": (False, True, False),
+        "settle_up": (True, False, False),
     }
 
 

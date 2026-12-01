@@ -140,8 +140,7 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | Expenses | `add_expense(event_id, amount, description?, contains?, split_among?, exclude?, item_id?)` | member | payer = caller; default split = members who consume it |
 | | `update_expense(expense_id, …)` / `delete_expense(expense_id)` | payer or host | `[]` clears split_among / exclude |
 | | `list_expenses(event_id)` | member | expenses with today's shares, and payments |
-| | `balances(event_id)` | member | net per person (expenses − shares ± payments) |
-| | `settle_up(event_id)` | member | minimal list of transfers |
+| | `settle_up(event_id)` | member | every member's balance (paid, share, payments, net) + the transfers that settle it (one tool: same calculation) |
 | | `record_payment(event_id, to_user, amount)` / `delete_payment(payment_id)` | member / sender or host | payer = caller |
 
 **Resources:** `event://{event_id}/summary`, `event://{event_id}/shopping-list`

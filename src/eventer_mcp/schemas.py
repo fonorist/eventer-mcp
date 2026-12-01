@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
+from eventer_mcp.services.balances import SettleUp
+from eventer_mcp.services.expenses import ExpenseList, ExpenseView, PaymentView
 from eventer_mcp.services.items import ItemStatus, ItemView
 from eventer_mcp.services.santa import SantaStatus, SantaTarget
 from eventer_mcp.services.shopping import GroupBy, GroupKind, ShoppingList
@@ -349,4 +351,192 @@ def santa_target_result(target: SantaTarget) -> SantaTargetResult:
         wishlist=target.wishlist,
         budget=budget,
         budget_minor=target.budget_minor,
+    )
+
+
+# --- Expenses, payments, settle-up (M4) --------------------------------------------------
+
+
+class ShareOut(BaseModel):
+    user_id: str
+    name: str
+    amount: str  # e.g. '₪100.00'
+    amount_minor: int
+
+
+class ExpenseOut(BaseModel):
+    id: str
+    description: str
+    amount: str
+    amount_minor: int
+    paid_by_id: str
+    paid_by: str
+    item_id: str | None
+    item_name: str | None
+    contains: list[str]
+    split: str  # "everyone" (who consumes it) | "only" (named people) | "except" (named)
+    named: list[str]  # the people in the only/except list
+    shares: list[ShareOut]  # who pays how much of it TODAY (follows current members)
+
+
+class ExpenseResult(BaseModel):
+    summary: str
+    expense: ExpenseOut
+
+
+class PaymentOut(BaseModel):
+    id: str
+    from_user_id: str
+    from_name: str
+    to_user_id: str
+    to_name: str
+    amount: str
+    amount_minor: int
+    created_at: str  # ISO, UTC
+
+
+class PaymentResult(BaseModel):
+    summary: str
+    payment: PaymentOut
+
+
+class ExpensesResult(BaseModel):
+    summary: str
+    expenses: list[ExpenseOut]
+    payments: list[PaymentOut]
+    total: str
+    total_minor: int
+
+
+class BalanceOut(BaseModel):
+    user_id: str
+    name: str
+    paid: str
+    share: str
+    sent: str
+    received: str
+    net: str  # positive = is owed money, negative = owes
+    net_minor: int
+
+
+class TransferOut(BaseModel):
+    payer_id: str
+    payer: str
+    payee_id: str
+    payee: str
+    amount: str
+    amount_minor: int
+
+
+class SettleUpResult(BaseModel):
+    summary: str
+    balances: list[BalanceOut]
+    transfers: list[TransferOut]  # empty = everyone is even
+
+
+def expense_out(view: ExpenseView) -> ExpenseOut:
+    e, cur = view.expense, view.currency
+    return ExpenseOut(
+        id=e.id,
+        description=e.description,
+        amount=format_amount(e.amount_minor, cur),
+        amount_minor=e.amount_minor,
+        paid_by_id=e.paid_by,
+        paid_by=view.payer_name,
+        item_id=e.item_id,
+        item_name=view.item_name,
+        contains=labels.as_list(labels.from_db(e.contains)),
+        split=view.split,
+        named=view.named,
+        shares=[
+            ShareOut(
+                user_id=s.user_id,
+                name=s.name,
+                amount=format_amount(s.amount_minor, cur),
+                amount_minor=s.amount_minor,
+            )
+            for s in view.shares
+        ],
+    )
+
+
+def expense_summary(view: ExpenseView) -> str:
+    """'George paid ₪300.00 for Dinner, shared by Alex ₪100.00, Dana ₪100.00, George ₪100.00.'"""
+    cur = view.currency
+    by_name = sorted(view.shares, key=lambda s: (s.name.casefold(), s.user_id))  # readable order
+    parts = ", ".join(f"{s.name} {format_amount(s.amount_minor, cur)}" for s in by_name)
+    return (
+        f"{view.payer_name} paid {format_amount(view.expense.amount_minor, cur)} for "
+        f"{view.expense.description}, shared by {parts}."
+    )
+
+
+def payment_out(view: PaymentView) -> PaymentOut:
+    p = view.payment
+    return PaymentOut(
+        id=p.id,
+        from_user_id=p.from_user,
+        from_name=view.from_name,
+        to_user_id=p.to_user,
+        to_name=view.to_name,
+        amount=format_amount(p.amount_minor, view.currency),
+        amount_minor=p.amount_minor,
+        created_at=iso(p.created_at),
+    )
+
+
+def expenses_result(listed: ExpenseList) -> ExpensesResult:
+    n, m = len(listed.expenses), len(listed.payments)
+    total = format_amount(listed.total_minor, listed.currency)
+    summary = (
+        "No expenses yet."
+        if n == 0 and m == 0
+        else f"{n} expense(s), {total} in total; {m} payment(s). "
+        "Use settle_up to see who owes whom."
+    )
+    return ExpensesResult(
+        summary=summary,
+        expenses=[expense_out(v) for v in listed.expenses],
+        payments=[payment_out(p) for p in listed.payments],
+        total=total,
+        total_minor=listed.total_minor,
+    )
+
+
+def settle_up_result(result: SettleUp) -> SettleUpResult:
+    cur = result.currency
+    if result.transfers:
+        steps = "; ".join(
+            f"{t.payer_name} pays {t.payee_name} {format_amount(t.amount_minor, cur)}"
+            for t in result.transfers
+        )
+        summary = f"To settle up: {steps}."
+    else:
+        summary = "Everyone is even - nothing to settle."
+    return SettleUpResult(
+        summary=summary,
+        balances=[
+            BalanceOut(
+                user_id=b.user_id,
+                name=b.name,
+                paid=format_amount(b.paid_minor, cur),
+                share=format_amount(b.share_minor, cur),
+                sent=format_amount(b.sent_minor, cur),
+                received=format_amount(b.received_minor, cur),
+                net=format_amount(b.net_minor, cur),
+                net_minor=b.net_minor,
+            )
+            for b in result.balances
+        ],
+        transfers=[
+            TransferOut(
+                payer_id=t.payer_id,
+                payer=t.payer_name,
+                payee_id=t.payee_id,
+                payee=t.payee_name,
+                amount=format_amount(t.amount_minor, cur),
+                amount_minor=t.amount_minor,
+            )
+            for t in result.transfers
+        ],
     )
