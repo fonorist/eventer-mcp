@@ -102,10 +102,10 @@ eventer-mcp/
 │  ├─ runtime.py ✅        settings + transport + engine, built by cli.py before serving
 │  ├─ config.py ✅  db.py ✅  models.py ✅  schemas.py ✅  errors.py ✅
 │  ├─ ids.py ✅  money.py ✅  tokens.py ✅  identity.py ✅  labels.py ✅
-│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py  expenses.py  resources.py  prompts.py
+│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py ✅  expenses.py  resources.py  prompts.py
 │  ├─ services/   _perms.py ✅  _validate.py ✅  users.py ✅  events.py ✅  invites.py ✅  guests.py ✅
-│  │              items.py ✅  shopping.py ✅  santa.py  expenses.py
-│  └─ algorithms/ split.py ✅  santa.py  settle.py
+│  │              items.py ✅  shopping.py ✅  santa.py ✅  expenses.py
+│  └─ algorithms/ split.py ✅  santa.py ✅  settle.py
 └─ tests/
    ├─ conftest.py ✅        safety net (in-memory DB), engine/session fixtures
    ├─ unit/ ✅  algorithms/ ✅  services/ ✅ (helpers.py, shared fixtures)  e2e/ ✅ (harness.py: real tokens)
@@ -180,12 +180,12 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
   - `tools/items.py`: `add_item`, `update_item`, `claim_item` (0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list`. Lines show labels.
   - ✅ scenarios 3–4 in Claude Desktop; labels round-trip in e2e tests.
 
-### M3 — Secret Santa (3 sessions, → Dec 4)
+### M3 — Secret Santa (3 sessions, → Dec 4) — code done, Claude Desktop ✅; PR `m3-santa` + review + merge left
 
-- [ ] **3.1 Draw algorithm.** `algorithms/santa.py`: `draw(participants, exclusions, rng) -> dict[giver, receiver]`, shuffle + backtracking, `NoValidAssignment` error. ✅ unit tests + hypothesis: it's a permutation, nobody draws self, no excluded pair, same seed → same result.
-- [ ] **3.2 Santa services.** Models; `santa_setup`, `set_wishlist`, `santa_draw`, `santa_reset(confirm)`, `santa_status`, `my_santa_target`. ✅ tests incl. draw twice refused.
-- [ ] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)*
-- [ ] **3.4 Tools + e2e.** `tools/santa.py`. ✅ scenario 6 in Claude Desktop.
+- [x] **3.1 Draw algorithm.** `algorithms/santa.py` (pure, seedable): `draw_circle(participants, exclusions, rng)` → ONE circle, no self, no excluded pair (symmetric), `NoValidAssignment` on impossible input (fast checks + step budget over 5 fresh random starts, never hangs; a loop, not recursion, so 1500 people are fine). ✅ unit + hypothesis: one cycle covering everyone, no self, no exclusions, same seed → same result. *(The repair functions `remove_from_circle`/`insert_into_circle` were removed after the review — see 3.2.)*
+- [x] **3.2 Santa services.** Models (only opt-outs + wishlists stored; taking part = members − opt-outs); `santa_setup` (budget `''` removes it), `set_taking_part`, `set_wishlist`, `santa_draw`, `santa_reset(confirm)`, `santa_status`, `my_santa_target`. After the draw: leaving = fresh circle for everyone taking part (or draw cleared); joining / opting back in = in from the next draw (a fresh circle includes them); status counts who's waiting; small groups flagged `easy_to_guess` and the host warned. Every change takes the Santa lock. ✅ tests incl. draw twice refused + two-thread "draw twice at once" test (fails without the lock).
+- [x] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)* — Method: draw two different circles; everything everyone sees (reads, refused changes, results of changes, the host's draw result) must be identical, and `my_santa_target` names only your own receiver. Service level (`tests/services/test_santa_privacy.py`) + real tools (`tests/e2e/test_santa_tools.py`); a guard test fails if a new read-only tool isn't in the check. 8 planted leaks, all caught. After review: + proof that the circle drawn after someone leaves (opt out or removal) doesn't depend on the old circle — the old small repairs fail it.
+- [x] **3.4 Tools + e2e.** `tools/santa.py` (7 tools); `remove_guest` tells the host if the draw had to be cleared. ✅ scenario 6 in e2e and in Claude Desktop (2026-11-30, 4 users: exclusion respected, host couldn't see Dana's target, second draw refused).
 
 ### M4 — Expenses & settle-up (3 sessions, → Dec 8)
 
@@ -196,7 +196,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M5 — Make it work well with Claude (2 sessions, → Dec 10)
 
-- [ ] **5.1 Resources & prompt.** `event://{event_id}/summary`, `event://{event_id}/shopping-list`, prompt `plan_event`. ✅ visible + working in Inspector. Also from the brief: `get_event` returns item stats (open / claimed / done counts, estimated total).
+- [ ] **5.1 Resources & prompt.** `event://{event_id}/summary`, `event://{event_id}/shopping-list`, prompt `plan_event`. ✅ visible + working in Inspector. Also from the brief: `get_event` returns item stats (open / claimed / done counts, estimated total) and Santa status (set up / drawn / taking part).
 - [ ] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done.
 - [ ] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms.
 
@@ -240,7 +240,7 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 
 **Bugs:** found a bug by hand? First write a test that fails because of it, then fix. It can never come back silently.
 
-**Tests of tests (mutation check):** for every race/concurrency or bug-reproduction test, temporarily put the naive/buggy code back and confirm the test FAILS. Done for: invite last spot, last bottle (thread + barrier), stale item after lock.
+**Tests of tests (mutation check):** for every race/concurrency or bug-reproduction test, temporarily put the naive/buggy code back and confirm the test FAILS. Done for: invite last spot, last bottle (thread + barrier), stale item after lock, Santa draw twice at once (thread + barrier), Santa repairs and privacy leaks, currency rule.
 
 **Independent review:** a separate reviewer agent reviews each PR before merge; Claude fixes, the reviewer only reviews.
 

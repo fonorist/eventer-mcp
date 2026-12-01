@@ -11,6 +11,7 @@ from eventer_mcp.models import DIETARY_MAX, MEMBER_NOTES_MAX, Membership, Remove
 from eventer_mcp.services._perms import get_membership, require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text
 from eventer_mcp.services.items import delete_claims_of_user
+from eventer_mcp.services.santa import Redraw, on_member_removed
 
 
 @dataclass(frozen=True)
@@ -82,14 +83,20 @@ def update_my_membership(
     return membership
 
 
-def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> str:
-    """Remove a guest from the event (host only). Returns the guest's display name.
+@dataclass(frozen=True)
+class Removal:
+    name: str  # the removed guest's display name
+    santa: Redraw | None  # Santa circle: 'redrawn' (fresh circle), 'cleared', or untouched
+
+
+def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -> Removal:
+    """Remove a guest from the event (host only).
 
     FINAL in v1: the guest goes on the event's removed list, so join_event refuses them
     with any invite code, and there is no way to undo it (see PLAN "maybe later").
     Their item claims are dropped, so those items show as open again.
+    Their Secret Santa data goes too; if they were in the draw, everyone else gets a fresh circle.
     The host can't remove themselves.
-    Later milestones must also clean up the guest's claims and Santa entry here.
     """
     require_host(session, event_id, actor_id)
     if user_id == actor_id:
@@ -100,7 +107,8 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
     delete_claims_of_user(session, event_id, user_id)
+    santa = on_member_removed(session, event_id, user_id)  # before the membership goes
     session.delete(membership)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()
-    return name
+    return Removal(name=name, santa=santa)

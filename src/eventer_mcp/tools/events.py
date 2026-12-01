@@ -121,8 +121,14 @@ def register(mcp: MCPServer) -> None:
         title: str | None = None,
         date: Annotated[str | None, Field(description="YYYY-MM-DD")] = None,
         location: Annotated[str | None, Field(description="'' clears it")] = None,
-        budget: Amount = None,
-        currency: str | None = None,
+        budget: Annotated[
+            str | float | None,
+            Field(description="Amount like '1500' (dot for decimals); '' removes the budget."),
+        ] = None,
+        currency: Annotated[
+            str | None,
+            Field(description="e.g. 'USD'. Only possible while the event has no prices yet."),
+        ] = None,
         notes: Annotated[str | None, Field(description="'' clears it")] = None,
     ) -> schemas.EventResult:
         """Change an event's details. Host only. Pass only the fields to change."""
@@ -270,7 +276,18 @@ def register(mcp: MCPServer) -> None:
         """
 
         def action(session: Session, actor_id: str) -> schemas.DoneResult:
-            name = guests.remove_guest(session, actor_id, event_id, user_id)
-            return schemas.DoneResult(summary=f"Removed {name} from the event.")
+            removal = guests.remove_guest(session, actor_id, event_id, user_id)
+            summary = f"Removed {removal.name} from the event."
+            if removal.santa == "redrawn":
+                summary += (
+                    " Secret Santa was drawn again for everyone still taking part - each"
+                    " person should check my_santa_target again."
+                )
+            elif removal.santa == "cleared":
+                summary += (
+                    " A new Secret Santa circle isn't possible with the current exclusions, so"
+                    " the draw was cleared - fix the exclusions and run santa_draw again."
+                )
+            return schemas.DoneResult(summary=summary)
 
         return run_tool(action)

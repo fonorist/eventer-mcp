@@ -13,6 +13,7 @@ from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
 from eventer_mcp.services.items import ItemStatus, ItemView
+from eventer_mcp.services.santa import SantaStatus, SantaTarget
 from eventer_mcp.services.shopping import GroupBy, GroupKind, ShoppingList
 
 
@@ -258,4 +259,92 @@ def shopping_list_result(result: ShoppingList) -> ShoppingListResult:
         est_total_minor=result.est_total_minor,
         unknown_costs=result.unknown_costs,
         open_items=result.open_items,
+    )
+
+
+# --- Secret Santa --------------------------------------------------------------------
+# PRIVACY: no schema here has a field for anyone else's pair. SantaTargetResult is
+# only ever built from my_santa_target, i.e. for the giver about their own receiver.
+
+
+class SantaStatusResult(BaseModel):
+    summary: str
+    set_up: bool
+    drawn: bool
+    drawn_at: str | None  # ISO, UTC - changes when a fresh circle is drawn
+    participants: int
+    i_take_part: bool
+    waiting: int  # taking part from the next draw (joined / opted in after this one)
+    i_am_waiting: bool
+    easy_to_guess: bool  # group so small that people can work out the circle
+    budget: str | None  # per gift, e.g. '₪100.00'
+    budget_minor: int | None
+    my_wishlist: str | None  # the caller's own wishlist only
+
+
+class SantaTargetResult(BaseModel):
+    summary: str
+    receiver_id: str
+    receiver_name: str
+    wishlist: str | None  # None = they didn't write one: surprise them
+    budget: str | None
+    budget_minor: int | None
+
+
+def santa_status_result(status: SantaStatus, done: str | None = None) -> SantaStatusResult:
+    """`done` = what just happened (e.g. 'Drawn.'), put before the state."""
+    if not status.set_up:
+        state = "Secret Santa isn't set up for this event."
+    else:
+        budget = _money(status.budget_minor, status.currency)
+        if status.i_take_part:
+            me = "You're in."
+        elif status.i_am_waiting:
+            me = "You're in from the next draw."
+        else:
+            me = "You're not taking part."
+        state = (
+            f"Secret Santa: {'drawn' if status.drawn else 'not drawn yet'}, "
+            f"{status.participants} taking part"
+            + (f" ({status.waiting} more from the next draw)" if status.waiting else "")
+            + (f", budget {budget} per gift" if budget else "")
+            + f". {me}"
+        )
+        if status.easy_to_guess:
+            state += (
+                " Heads-up: with this group and these exclusions, someone can work out"
+                " another person's pair (often who has them) from their own target. More"
+                " people or fewer exclusions avoid that."
+            )
+    return SantaStatusResult(
+        summary=f"{done} {state}" if done else state,
+        set_up=status.set_up,
+        drawn=status.drawn,
+        drawn_at=iso(status.drawn_at) if status.drawn_at else None,
+        participants=status.participants,
+        i_take_part=status.i_take_part,
+        waiting=status.waiting,
+        i_am_waiting=status.i_am_waiting,
+        easy_to_guess=status.easy_to_guess,
+        budget=_money(status.budget_minor, status.currency),
+        budget_minor=status.budget_minor,
+        my_wishlist=status.my_wishlist,
+    )
+
+
+def santa_target_result(target: SantaTarget) -> SantaTargetResult:
+    budget = _money(target.budget_minor, target.currency)
+    wish = (
+        f"Their wishlist: {target.wishlist}"
+        if target.wishlist
+        else "They didn't write a wishlist - surprise them"
+    )
+    return SantaTargetResult(
+        summary=f"You're Secret Santa for {target.receiver_name}. {wish}."
+        + (f" Budget: {budget}." if budget else ""),
+        receiver_id=target.receiver_id,
+        receiver_name=target.receiver_name,
+        wishlist=target.wishlist,
+        budget=budget,
+        budget_minor=target.budget_minor,
     )

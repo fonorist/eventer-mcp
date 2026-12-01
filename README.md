@@ -1,7 +1,7 @@
 # eventer-mcp
 
 A **multi-user MCP server for planning group events** — guests, invites, who brings what, a shopping
-list with cost estimates, and (coming next) a private Secret Santa and fair shared expenses.
+list with cost estimates, a private Secret Santa, and (coming next) fair shared expenses.
 Use it from Claude Desktop / Claude Code, or as the tool layer of an AI event agent.
 
 > Work in progress — see [`docs/PLAN.md`](docs/PLAN.md). Full write-up, demo GIF and install via
@@ -14,15 +14,18 @@ Use it from Claude Desktop / Claude Code, or as the tool layer of an AI event ag
 | Events & invites | `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event` |
 | Guests | `list_guests`, `update_my_membership`, `remove_guest` |
 | Items & shopping | `add_item`, `update_item`, `claim_item` (sets your total; 0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list` |
+| Secret Santa (optional) | `santa_setup`, `santa_status`, `set_santa_participation`, `set_santa_wishlist`, `santa_draw`, `santa_reset`, `my_santa_target` |
 
-Coming: Secret Santa (M3), expenses & settle-up with fair splitting (M4), hosted HTTP + Postgres (M6).
+Coming: expenses & settle-up with fair splitting (M4), hosted HTTP + Postgres (M6).
 
 ## Design highlights
 
 - **Identity from the connection, never from tool arguments.** Each user has a personal token; the model
   can't "act as" someone else. Over HTTP, a request without a valid token is refused (fail closed).
 - **Privacy by default.** Non-members get "not found" (no probing of ids); notes are visible only to the
-  host and the guest; Secret Santa pairs will never be returned to anyone but the giver.
+  host and the guest; Secret Santa pairs are never returned to anyone but the giver. Tests draw two different circles and check that
+  every tool shows every user (host included) exactly the same; and when someone leaves after the draw, a fresh
+  circle is drawn that provably doesn't depend on the old one, so nobody learns a pair from how their own target changed.
 - **Race-safe by design.** Claiming the last bottle or the last invite spot is decided under a lock
   (lock, refresh, then check) — proven with a two-thread test that fails against the naive code.
 - **Exact money.** Integer agorot, strict parsing (`"12,50"` is refused, never guessed), and one
