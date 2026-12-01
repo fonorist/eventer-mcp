@@ -289,10 +289,10 @@ class SantaPair(SQLModel, table=True):
 
 
 # --- Expenses (M4) ------------------------------------------------------------------
-# Who shares an expense is NOT stored as amounts: it's worked out from the CURRENT members
-# every time (decided 2026-12-01): someone joining later shares "everyone" expenses too,
-# and a removed guest's shares move to the others. Only explicit choices are stored
-# (ExpenseSplit). services/expenses.py has the rules.
+# Shares are FIXED when an expense is added or edited, and stored (ExpenseShare) -
+# decided 2026-12-02 after review, like Splitwise: what you saw stays true. Someone
+# joining later doesn't share earlier costs; a removed guest stays in the books.
+# services/expenses.py has the rules.
 
 
 class Expense(SQLModel, table=True):
@@ -316,7 +316,7 @@ class Expense(SQLModel, table=True):
 
 
 class ExpenseSplit(SQLModel, table=True):
-    """An explicit choice about who shares an expense.
+    """The choice made about who shares an expense (kept so edits can re-apply it).
     shares=True rows: ONLY these people share it ("split between me and Dana").
     shares=False rows: everyone EXCEPT these people ("everyone except Dana").
     No rows: everyone who consumes it (by labels)."""
@@ -324,6 +324,17 @@ class ExpenseSplit(SQLModel, table=True):
     expense_id: str = Field(foreign_key="expense.id", primary_key=True)
     user_id: str = Field(foreign_key="user.id", primary_key=True)
     shares: bool
+
+
+class ExpenseShare(SQLModel, table=True):
+    """Who pays how much of an expense - fixed when it was added or last edited.
+    The shares of one expense add up to its amount exactly (algorithms/split.py)."""
+
+    __table_args__ = (CheckConstraint("amount_minor >= 0", name="expense_share_not_negative"),)
+
+    expense_id: str = Field(foreign_key="expense.id", primary_key=True)
+    user_id: str = Field(foreign_key="user.id", primary_key=True, index=True)
+    amount_minor: int = Field(sa_type=BigInteger)
 
 
 class Payment(SQLModel, table=True):

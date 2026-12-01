@@ -106,10 +106,10 @@ def test_everyone_is_listed_even_with_nothing(session: Session, party: Party) ->
     assert (nets(result), plan(result)) == ({"Alex": 0, "Dana": 0, "George": 0}, [])
 
 
-def test_someone_joining_later_starts_owing_their_share(
+def test_someone_joining_later_owes_nothing_for_earlier_costs(
     session: Session, party: Party, new_user: NewUser
 ) -> None:
-    # Arrange - ₪300 for 3; then Eli joins (decided: shares follow current members)
+    # Arrange - ₪300 for 3; then Eli joins (shares are fixed when added)
     expenses.add_expense(session, party["george"], party["event"], amount="300", description="Meat")
     code = invites.create_invite(session, party["george"], party["event"]).invite.code
     invites.join_event(session, new_user("Eli"), code)
@@ -117,8 +117,8 @@ def test_someone_joining_later_starts_owing_their_share(
     # Act
     result = settle_up(session, party["george"], party["event"])
 
-    # Assert - ₪75 each now
-    assert nets(result) == {"Alex": -7500, "Dana": -7500, "Eli": -7500, "George": 22500}
+    # Assert
+    assert nets(result) == {"Alex": -10000, "Dana": -10000, "Eli": 0, "George": 20000}
 
 
 def test_balances_always_add_up_to_zero(session: Session, dinner_and_wine: Party) -> None:

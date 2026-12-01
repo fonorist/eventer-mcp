@@ -115,7 +115,7 @@ async def test_delete_expense_and_payment(app: Harness) -> None:
 
     # Assert
     assert gone_expense["summary"] == "Deleted the expense 'Ice' (₪20.00)."
-    assert gone_payment["summary"] == "Deleted the payment Alex → Dana (₪5.00)."
+    assert gone_payment["summary"] == "Deleted: Alex paid Dana ₪5.00."
     assert (listed["summary"], listed["expenses"], listed["payments"]) == (
         "No expenses yet.",
         [],
@@ -147,16 +147,18 @@ async def test_item_expense_shows_on_the_shopping_list(app: Harness) -> None:
     assert (line["est_cost"], line["paid"]) == ("₪80.00", "₪95.00")
 
 
-async def test_removing_a_guest_reports_deleted_money(app: Harness) -> None:
-    # Arrange
+async def test_removing_a_guest_says_what_they_still_owe(app: Harness) -> None:
+    # Arrange - George paid ₪300 for all 3
     event_id = await _party(app)
-    await app.ok("add_expense", "Alex", event_id=event_id, amount="60", description="Chips")
+    await app.ok("add_expense", "George", event_id=event_id, amount="300", description="Dinner")
 
     # Act
     removed = await app.ok("remove_guest", "George", event_id=event_id, user_id=app.ids["Alex"])
+    plan = await app.ok("settle_up", "George", event_id=event_id)
 
-    # Assert
-    assert "Deleted with them: 1 expense(s) and 0 payment(s)" in removed["summary"]
+    # Assert - Alex's ₪100 doesn't vanish
+    assert "Alex still owes ₪100.00; it stays in settle_up." in removed["summary"]
+    assert ("Alex", False) in [(b["name"], b["in_event"]) for b in plan["balances"]]
 
 
 async def test_list_summary(app: Harness) -> None:

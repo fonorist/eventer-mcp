@@ -211,7 +211,12 @@ def _by_assignee(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGro
                     ic.line(bringer.quantity, cost, [], ic.paid.get(bringer.user_id))
                 )
         if ic.remaining:
-            unclaimed.lines.append(ic.line(ic.remaining, costs[-1], []))
+            # Paid by someone who didn't claim it (bought the rest anyway) shows here.
+            # (For a fully claimed item, such money only shows in the category view's
+            # item total - rare, and that view always has the full picture.)
+            claimers = {b.user_id for b in ic.bringers}
+            others = sum(a for u, a in ic.paid.items() if u not in claimers)
+            unclaimed.lines.append(ic.line(ic.remaining, costs[-1], [], others or None))
     groups = sorted(people.values(), key=lambda g: (g.label.casefold(), g.user_id or ""))
 
     return groups + ([unclaimed] if unclaimed.lines else [])
@@ -225,7 +230,9 @@ def _by_category(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGro
         if only_open:
             # Same meaning as the assignee view: only the unclaimed units and their cost.
             parts = [b.quantity for b in ic.bringers] + [ic.remaining]
-            group.lines.append(ic.line(ic.remaining, ic.costs(parts)[-1], ic.bringers))
+            group.lines.append(
+                ic.line(ic.remaining, ic.costs(parts)[-1], ic.bringers, ic.paid_total)
+            )
         else:
             group.lines.append(
                 ic.line(ic.item.quantity, ic.item.est_cost_minor, ic.bringers, ic.paid_total)

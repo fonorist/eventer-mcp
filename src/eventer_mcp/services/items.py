@@ -381,9 +381,10 @@ def delete_item(session: Session, actor_id: str, item_id: str) -> str:
     for claim in session.exec(select(Claim).where(Claim.item_id == item.id)).all():
         session.delete(claim)
     # Money paid for it stays (it was really spent); the expenses just lose the link.
-    session.connection().execute(
-        update(Expense).where(col(Expense.item_id) == item.id).values(item_id=None)
-    )
+    # Through the ORM (not raw SQL), so loaded objects never keep a stale item_id.
+    for expense in session.exec(select(Expense).where(Expense.item_id == item.id)).all():
+        expense.item_id = None
+        session.add(expense)
     session.delete(item)
     session.flush()
     return name

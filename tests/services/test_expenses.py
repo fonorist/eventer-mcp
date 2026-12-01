@@ -6,6 +6,7 @@ from sqlmodel import Session
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Expense
 from eventer_mcp.services import events, expenses, invites, items, shopping
+from eventer_mcp.services.balances import settle_up
 from eventer_mcp.services.guests import remove_guest, update_my_membership
 
 from .helpers import AddGuest, NewUser, Party
@@ -181,31 +182,42 @@ def test_a_description_or_item_is_needed(session: Session, party: Party) -> None
         expenses.add_expense(session, party["george"], party["event"], amount="10")
 
 
-# --- shares follow the CURRENT members (decided 2026-12-01) ------------------------------
+# --- shares are FIXED when added (decided 2026-12-02, after review) ---------------------
 
 
-def test_someone_joining_later_shares_everyone_expenses(
+def test_someone_joining_later_does_not_share_earlier_costs(
     session: Session, party: Party, new_user: NewUser
 ) -> None:
     # Arrange - ₪300 for 3 people, then Eli joins
+    expenses.add_expense(session, party["george"], party["event"], amount="300", description="Meat")
+    code = invites.create_invite(session, party["george"], party["event"]).invite.code
+    invites.join_event(session, new_user("Eli"), code)
+
+    # Act
+    view = expenses.list_expenses(session, party["dana"], party["event"]).expenses[0]
+
+    # Assert - still 3 ways: last month's hall deposit doesn't land on Eli
+    assert shares(view) == {"Alex": 10000, "Dana": 10000, "George": 10000}
+
+
+def test_redeciding_who_shares_includes_a_newcomer(
+    session: Session, party: Party, new_user: NewUser
+) -> None:
+    # Arrange
     expense_id = expenses.add_expense(
         session, party["george"], party["event"], amount="300", description="Meat"
     ).expense.id
     code = invites.create_invite(session, party["george"], party["event"]).invite.code
     invites.join_event(session, new_user("Eli"), code)
 
-    # Act
-    view = next(
-        e
-        for e in expenses.list_expenses(session, party["dana"], party["event"]).expenses
-        if e.expense.id == expense_id
-    )
+    # Act - "split it with everyone again" = clear the except list
+    view = expenses.update_expense(session, party["george"], expense_id, exclude=[])
 
-    # Assert - now 4 ways
+    # Assert
     assert shares(view) == {"Alex": 7500, "Dana": 7500, "Eli": 7500, "George": 7500}
 
 
-def test_changing_what_you_consume_changes_your_shares(session: Session, party: Party) -> None:
+def test_changing_what_you_consume_later_keeps_old_shares(session: Session, party: Party) -> None:
     # Arrange
     expenses.add_expense(
         session,
@@ -216,32 +228,29 @@ def test_changing_what_you_consume_changes_your_shares(session: Session, party: 
         contains=["alcohol"],
     )
 
-    # Act - Dana stops drinking after the wine was bought
+    # Act - Dana says "no alcohol" after the wine was drunk
     doesnt_drink(session, party, "dana")
 
-    # Assert
+    # Assert - she can't dodge her share after the fact
     view = expenses.list_expenses(session, party["dana"], party["event"]).expenses[0]
-    assert shares(view) == {"Alex": 6000, "George": 6000}
+    assert shares(view) == {"Alex": 4000, "Dana": 4000, "George": 4000}
 
 
-def test_when_nobody_is_left_the_payer_carries_it(session: Session, party: Party) -> None:
-    # Arrange - wine for everyone who drinks; later nobody does
-    expenses.add_expense(
-        session,
-        party["george"],
-        party["event"],
-        amount="120",
-        description="Wine",
-        contains=["alcohol"],
-    )
-    for who in ("george", "dana", "alex"):
-        doesnt_drink(session, party, who)
+def test_fixing_the_amount_keeps_the_same_people(
+    session: Session, party: Party, new_user: NewUser
+) -> None:
+    # Arrange - typo ₪3000 for 3 people; then Eli joins
+    expense_id = expenses.add_expense(
+        session, party["george"], party["event"], amount="3000", description="Dinner"
+    ).expense.id
+    code = invites.create_invite(session, party["george"], party["event"]).invite.code
+    invites.join_event(session, new_user("Eli"), code)
 
     # Act
-    view = expenses.list_expenses(session, party["george"], party["event"]).expenses[0]
+    view = expenses.update_expense(session, party["george"], expense_id, amount="300")
 
-    # Assert
-    assert shares(view) == {"George": 12000}
+    # Assert - fixing a typo never changes who pays
+    assert shares(view) == {"Alex": 10000, "Dana": 10000, "George": 10000}
 
 
 # --- linking to an item -------------------------------------------------------------------
@@ -450,58 +459,115 @@ def test_paying_yourself_or_a_stranger_is_refused(
         )
 
 
-@pytest.mark.parametrize(("who", "allowed"), [("dana", True), ("george", True), ("alex", False)])
-def test_sender_or_host_deletes_a_payment(
-    session: Session, party: Party, who: str, allowed: bool
+@pytest.mark.parametrize(
+    ("who", "allowed"), [("dana", True), ("alex", True), ("george", True), ("eli", False)]
+)
+def test_sender_receiver_or_host_deletes_a_payment(
+    session: Session, party: Party, new_user: NewUser, add_guest: AddGuest, who: str, allowed: bool
 ) -> None:
-    # Arrange
+    # Arrange - Dana says she paid Alex; Eli has nothing to do with it
+    people = {**party, "eli": new_user("Eli")}
+    add_guest(party["event"], people["eli"])
     payment_id = expenses.record_payment(
         session, party["dana"], party["event"], to_user=party["alex"], amount="5"
     ).payment.id
 
-    # Act + Assert
+    # Act + Assert - Alex (receiver) can delete a payment that never arrived
     if allowed:
-        expenses.delete_payment(session, party[who], payment_id)
+        expenses.delete_payment(session, people[who], payment_id)
         assert expenses.list_expenses(session, party["dana"], party["event"]).payments == []
     else:
-        with pytest.raises(Forbidden):
-            expenses.delete_payment(session, party[who], payment_id)
+        with pytest.raises(Forbidden, match="whoever it was to"):
+            expenses.delete_payment(session, people[who], payment_id)
 
 
 # --- removing a guest (decided 2026-12-01) -----------------------------------------------------
 
 
-def test_removed_guests_money_goes_and_their_shares_move(
-    session: Session, party: Party, add_guest: AddGuest, new_user: NewUser
-) -> None:
-    # Arrange - Alex paid for meat, sent Dana money; George's dinner is split 3 ways;
-    # Dana's taxi names Alex explicitly
-    expenses.add_expense(session, party["alex"], party["event"], amount="150", description="Meat")
-    expenses.record_payment(
-        session, party["alex"], party["event"], to_user=party["dana"], amount="80"
-    )
+def test_removed_guest_stays_in_the_books(session: Session, party: Party) -> None:
+    """Review 2026-12-02: Dana paid back ₪100, then was removed - nobody pays twice."""
+    # Arrange
     expenses.add_expense(
         session, party["george"], party["event"], amount="300", description="Dinner"
     )
-    expenses.add_expense(
-        session,
-        party["dana"],
-        party["event"],
-        amount="60",
-        description="Taxi",
-        split_among=[party["dana"], party["alex"]],
+    expenses.record_payment(
+        session, party["dana"], party["event"], to_user=party["george"], amount="100"
     )
+
+    # Act
+    removal = remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Assert - Dana is even and stays even; Alex still owes only his own ₪100
+    result = settle_up(session, party["george"], party["event"])
+    assert removal.net_minor == 0
+    assert [(t.payer_name, t.payee_name, t.amount_minor) for t in result.transfers] == [
+        ("Alex", "George", 10000)
+    ]
+
+
+def test_removed_guest_who_paid_is_still_owed(session: Session, party: Party) -> None:
+    # Arrange - Alex paid ₪150 for meat everyone ate
+    expenses.add_expense(session, party["alex"], party["event"], amount="150", description="Meat")
 
     # Act
     removal = remove_guest(session, party["george"], party["event"], party["alex"])
 
+    # Assert - he's still owed his ₪100 above his own share, by name
+    result = settle_up(session, party["george"], party["event"])
+    alex = next(b for b in result.balances if b.name == "Alex")
+    assert (removal.net_minor, alex.in_event, alex.net_minor) == (10000, False, 10000)
+
+
+def test_removing_the_only_named_person_keeps_their_share(session: Session, party: Party) -> None:
+    """Review bug #1: 'Dana's ticket' must not turn into 'everyone' when Dana leaves."""
+    # Arrange
+    expenses.add_expense(
+        session,
+        party["george"],
+        party["event"],
+        amount="100",
+        description="Dana's ticket",
+        split_among=[party["dana"]],
+    )
+
+    # Act
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Assert - Dana still owes it; Alex owes nothing
+    view = expenses.list_expenses(session, party["george"], party["event"]).expenses[0]
+    assert (view.split, shares(view)) == ("only", {"Dana": 10000})
+
+
+def test_paying_back_a_removed_guest(session: Session, party: Party) -> None:
+    # Arrange - Alex paid ₪150 and was removed; George pays him back ₪50
+    expenses.add_expense(session, party["alex"], party["event"], amount="150", description="Meat")
+    remove_guest(session, party["george"], party["event"], party["alex"])
+
+    # Act
+    expenses.record_payment(
+        session, party["george"], party["event"], to_user=party["alex"], amount="50"
+    )
+
     # Assert
-    listed = expenses.list_expenses(session, party["george"], party["event"])
-    assert (removal.expenses_deleted, removal.payments_deleted, listed.payments) == (1, 1, [])
-    assert {e.expense.description: shares(e) for e in listed.expenses} == {
-        "Dinner": {"Dana": 15000, "George": 15000},
-        "Taxi": {"Dana": 6000},
-    }
+    result = settle_up(session, party["george"], party["event"])
+    assert [(t.payer_name, t.payee_name, t.amount_minor) for t in result.transfers] == [
+        ("Dana", "Alex", 5000)
+    ]
+
+
+def test_item_link_can_be_changed_and_removed(session: Session, party: Party) -> None:
+    # Arrange
+    item_id = items.add_item(session, party["george"], party["event"], name="Cake").view.item.id
+    expense_id = expenses.add_expense(
+        session, party["george"], party["event"], amount="60", description="Cake"
+    ).expense.id
+
+    # Act
+    linked = expenses.update_expense(session, party["george"], expense_id, item_id=item_id)
+    unlinked = expenses.update_expense(session, party["george"], expense_id, item_id="")
+
+    # Assert
+    assert (linked.item_name, unlinked.item_name) == ("Cake", None)
 
 
 # --- currency rule now includes expenses -------------------------------------------------------

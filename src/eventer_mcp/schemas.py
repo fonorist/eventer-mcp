@@ -13,7 +13,7 @@ from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
 from eventer_mcp.services.balances import SettleUp
-from eventer_mcp.services.expenses import ExpenseList, ExpenseView, PaymentView
+from eventer_mcp.services.expenses import ExpenseList, ExpenseView, PaymentView, Split
 from eventer_mcp.services.items import ItemStatus, ItemView
 from eventer_mcp.services.santa import SantaStatus, SantaTarget
 from eventer_mcp.services.shopping import GroupBy, GroupKind, ShoppingList
@@ -374,7 +374,7 @@ class ExpenseOut(BaseModel):
     item_id: str | None
     item_name: str | None
     contains: list[str]
-    split: str  # "everyone" (who consumes it) | "only" (named people) | "except" (named)
+    split: Split  # "everyone" (who consumes it) | "only" (named people) | "except" (named)
     named: list[str]  # the people in the only/except list
     shares: list[ShareOut]  # who pays how much of it TODAY (follows current members)
 
@@ -411,6 +411,7 @@ class ExpensesResult(BaseModel):
 class BalanceOut(BaseModel):
     user_id: str
     name: str
+    in_event: bool  # False = removed from the event, but still in the books
     paid: str
     share: str
     sent: str
@@ -519,6 +520,7 @@ def settle_up_result(result: SettleUp) -> SettleUpResult:
             BalanceOut(
                 user_id=b.user_id,
                 name=b.name,
+                in_event=b.in_event,
                 paid=format_amount(b.paid_minor, cur),
                 share=format_amount(b.share_minor, cur),
                 sent=format_amount(b.sent_minor, cur),
@@ -540,3 +542,22 @@ def settle_up_result(result: SettleUp) -> SettleUpResult:
             for t in result.transfers
         ],
     )
+
+
+def payment_summary(view: PaymentView, verb: str = "Recorded") -> str:
+    """'Recorded: Dana paid George ₪100.00.'"""
+    amount = format_amount(view.payment.amount_minor, view.currency)
+    return f"{verb}: {view.from_name} paid {view.to_name} {amount}."
+
+
+def deleted_expense_summary(view: ExpenseView) -> str:
+    amount = format_amount(view.expense.amount_minor, view.currency)
+    return f"Deleted the expense '{view.expense.description}' ({amount})."
+
+
+def removed_guest_money(name: str, net_minor: int, currency: str) -> str:
+    """What a removed guest still owes / is owed - it stays in settle_up."""
+    amount = format_amount(abs(net_minor), currency)
+    if net_minor < 0:
+        return f"{name} still owes {amount}; it stays in settle_up."
+    return f"{name} is still owed {amount}; it stays in settle_up."

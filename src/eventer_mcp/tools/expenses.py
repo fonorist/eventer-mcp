@@ -1,5 +1,5 @@
 """Expense, payment and settle-up tools. Thin: one service call inside run_tool(), then
-a schema. Docstrings are written for the MODEL: when to set labels, who shares what.
+a schema (summaries are built in schemas.py). Docstrings are written for the MODEL.
 """
 
 from typing import Annotated
@@ -9,7 +9,6 @@ from pydantic import Field
 from sqlmodel import Session
 
 from eventer_mcp import labels, schemas
-from eventer_mcp.money import format_amount
 from eventer_mcp.services import balances, expenses
 from eventer_mcp.tools._hints import ADDITIVE, OVERWRITES, READ_ONLY, REMOVES
 from eventer_mcp.tools._run import run_tool
@@ -21,7 +20,10 @@ Amount = Annotated[
 ]
 UserIds = Annotated[
     list[str] | None,
-    Field(description="User ids (from list_guests), e.g. ['usr_a1b2c3']. [] clears the list."),
+    Field(
+        description="User ids (from list_guests), e.g. ['usr_a1b2c3']. For split_among, include "
+        "the caller's own id if they share it ('me and Dana'). [] clears the list."
+    ),
 ]
 Contains = Annotated[
     list[str] | None,
@@ -46,7 +48,7 @@ def register(mcp: MCPServer) -> None:
         item_id: Annotated[
             str | None,
             Field(
-                description="Item this paid for (from shopping_list): name and labels come from it."
+                description="Item this paid for (from shopping_list): name + labels come from it."
             ),
         ] = None,
     ) -> schemas.ExpenseResult:
@@ -54,8 +56,8 @@ def register(mcp: MCPServer) -> None:
 
         Who shares it, by default: everyone in the event who consumes it - set `contains`
         (alcohol, meat, ...) so e.g. non-drinkers don't share the wine. Use `split_among`
-        for "only these people" or `exclude` for "everyone except" (not both). Shares
-        follow the current members: someone joining later shares it too.
+        for "only these people" or `exclude` for "everyone except" (not both). Shares are
+        fixed now, among the current members (people joining later don't share it).
         For your part of a shopping-list item, pass item_id.
         """
 
@@ -82,13 +84,20 @@ def register(mcp: MCPServer) -> None:
     def update_expense(
         expense_id: ExpenseId,
         amount: Annotated[str | float | None, Field(description="New amount, e.g. '340'")] = None,
-        description: str | None = None,
+        description: Annotated[str | None, Field(description="New text, e.g. 'Meat'")] = None,
         contains: Contains = None,
         split_among: UserIds = None,
         exclude: UserIds = None,
+        item_id: Annotated[
+            str | None, Field(description="Link to an item (from shopping_list); '' unlinks.")
+        ] = None,
     ) -> schemas.ExpenseResult:
         """Fix an expense (whoever paid it, or the host). Pass only what changes.
-        split_among=[] / exclude=[] go back to 'everyone who consumes it'."""
+
+        Changing only the amount keeps the same people sharing it. Changing contains,
+        split_among or exclude decides again among the current members (e.g. to include
+        someone who joined later). split_among=[] / exclude=[] = 'everyone who consumes it'.
+        """
 
         def action(session: Session, actor_id: str) -> schemas.ExpenseResult:
             view = expenses.update_expense(
@@ -100,6 +109,7 @@ def register(mcp: MCPServer) -> None:
                 contains=contains,
                 split_among=split_among,
                 exclude=exclude,
+                item_id=item_id,
             )
             return schemas.ExpenseResult(
                 summary=f"Updated: {schemas.expense_summary(view)}",
@@ -112,19 +122,17 @@ def register(mcp: MCPServer) -> None:
     def delete_expense(expense_id: ExpenseId) -> schemas.DoneResult:
         """Delete an expense recorded by mistake (whoever paid it, or the host).
         Confirm with the user first."""
-
-        def action(session: Session, actor_id: str) -> schemas.DoneResult:
-            gone = expenses.delete_expense(session, actor_id, expense_id)
-            amount = format_amount(gone.expense.amount_minor, gone.currency)
-            return schemas.DoneResult(
-                summary=f"Deleted the expense '{gone.expense.description}' ({amount})."
+        return run_tool(
+            lambda session, actor_id: schemas.DoneResult(
+                summary=schemas.deleted_expense_summary(
+                    expenses.delete_expense(session, actor_id, expense_id)
+                )
             )
-
-        return run_tool(action)
+        )
 
     @mcp.tool(title="List expenses", annotations=READ_ONLY)
     def list_expenses(event_id: EventId) -> schemas.ExpensesResult:
-        """All expenses of the event with who shares each one today, and all payments."""
+        """All expenses of the event with who shares each one, and all payments."""
         return run_tool(
             lambda session, actor_id: schemas.expenses_result(
                 expenses.list_expenses(session, actor_id, event_id)
@@ -145,10 +153,8 @@ def register(mcp: MCPServer) -> None:
             view = expenses.record_payment(
                 session, actor_id, event_id, to_user=to_user, amount=amount
             )
-            amount_text = format_amount(view.payment.amount_minor, view.currency)
             return schemas.PaymentResult(
-                summary=f"Recorded: {view.from_name} paid {view.to_name} {amount_text}.",
-                payment=schemas.payment_out(view),
+                summary=schemas.payment_summary(view), payment=schemas.payment_out(view)
             )
 
         return run_tool(action)
@@ -159,22 +165,21 @@ def register(mcp: MCPServer) -> None:
             str, Field(description="Payment id, e.g. 'pay_x7k2p9' (from list_expenses)")
         ],
     ) -> schemas.DoneResult:
-        """Delete a payment recorded by mistake (whoever sent it, or the host).
-        Confirm with the user first."""
-
-        def action(session: Session, actor_id: str) -> schemas.DoneResult:
-            gone = expenses.delete_payment(session, actor_id, payment_id)
-            amount_text = format_amount(gone.payment.amount_minor, gone.currency)
-            return schemas.DoneResult(
-                summary=f"Deleted the payment {gone.from_name} → {gone.to_name} ({amount_text})."
+        """Delete a payment recorded by mistake: whoever sent it, whoever it was to (if it
+        never arrived), or the host. Confirm with the user first."""
+        return run_tool(
+            lambda session, actor_id: schemas.DoneResult(
+                summary=schemas.payment_summary(
+                    expenses.delete_payment(session, actor_id, payment_id), "Deleted"
+                )
             )
-
-        return run_tool(action)
+        )
 
     @mcp.tool(title="Settle up", annotations=READ_ONLY)
     def settle_up(event_id: EventId) -> schemas.SettleUpResult:
-        """Who owes whom: every member's balance (paid, share, payments, net) and the
-        transfers that make everyone even, with as few transfers as practical."""
+        """Who owes whom: everyone's balance (paid, share, payments, net) and the transfers
+        that make everyone even, with as few transfers as practical. Removed guests with
+        money still in the books are included."""
         return run_tool(
             lambda session, actor_id: schemas.settle_up_result(
                 balances.settle_up(session, actor_id, event_id)

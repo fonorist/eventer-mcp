@@ -1,12 +1,13 @@
 """Balances and settle-up (M4 task 4.3): where everyone stands, and who pays whom.
 
-Everything is worked out on the spot from what's recorded - nothing is stored:
+Worked out on the spot from what's recorded (expenses, their FIXED shares, payments):
   paid      = expenses this person paid for the group
-  share     = their shares of all expenses (services/expenses.py decides who shares what)
+  share     = their shares of expenses
   sent      = payments they sent back;  received = payments they got
   net       = paid - share + sent - received
               (> 0: the group owes them; < 0: they owe the group; always sums to 0)
 Then algorithms/settle.py turns the nets into the fewest practical transfers.
+A guest removed from the event still appears while they have money in the books.
 """
 
 from dataclasses import dataclass
@@ -14,15 +15,15 @@ from dataclasses import dataclass
 from sqlmodel import Session, col, select
 
 from eventer_mcp.algorithms.settle import net_balances, settle
-from eventer_mcp.models import Expense, Membership, Payment, User
+from eventer_mcp.models import Expense, ExpenseShare, Membership, Payment, User
 from eventer_mcp.services._perms import require_member
-from eventer_mcp.services.expenses import Members, rules_by_expense, shares_of
 
 
 @dataclass(frozen=True)
 class Balance:
     user_id: str
     name: str
+    in_event: bool  # False = removed from the event, but still in the books
     paid_minor: int
     share_minor: int
     sent_minor: int
@@ -41,30 +42,57 @@ class TransferView:
 
 @dataclass(frozen=True)
 class SettleUp:
-    balances: list[Balance]  # every member, by name
+    balances: list[Balance]  # every member + anyone removed who's in the books, by name
     transfers: list[TransferView]  # empty = everyone is even
     currency: str
 
 
-def settle_up(session: Session, actor_id: str, event_id: str) -> SettleUp:
-    """Every member's balance and the transfers that make everyone even (members only)."""
-    event, _ = require_member(session, event_id, actor_id)
-    members = Members.load(session, event_id)
+@dataclass(frozen=True)
+class _Books:
+    paid: list[tuple[str, int]]
+    owed: list[tuple[str, int]]
+    sent: list[tuple[str, str, int]]
+
+
+def _books(session: Session, event_id: str) -> _Books:
     expenses = session.exec(select(Expense).where(Expense.event_id == event_id)).all()
-    rules = rules_by_expense(session, (e.id for e in expenses))
-    payments = session.exec(select(Payment).where(Payment.event_id == event_id)).all()
-
-    paid = [(e.paid_by, e.amount_minor) for e in expenses]
-    owed = [share for e in expenses for share in shares_of(e, rules[e.id], members)]
-    sent = [(p.from_user, p.to_user, p.amount_minor) for p in payments]
-    nets = net_balances(paid, owed, sent)
-
-    rows = session.exec(
-        select(Membership.user_id, User.display_name)
-        .join(User, col(User.id) == col(Membership.user_id))
-        .where(Membership.event_id == event_id)
+    shares = session.exec(
+        select(ExpenseShare)
+        .join(Expense, col(Expense.id) == col(ExpenseShare.expense_id))
+        .where(Expense.event_id == event_id)
     ).all()
-    names = dict(rows)
+    payments = session.exec(select(Payment).where(Payment.event_id == event_id)).all()
+    return _Books(
+        paid=[(e.paid_by, e.amount_minor) for e in expenses],
+        owed=[(s.user_id, s.amount_minor) for s in shares],
+        sent=[(p.from_user, p.to_user, p.amount_minor) for p in payments],
+    )
+
+
+def net_of(session: Session, event_id: str, user_id: str) -> int:
+    """One person's net balance (used by remove_guest to say what they still owe)."""
+    books = _books(session, event_id)
+    return net_balances(books.paid, books.owed, books.sent).get(user_id, 0)
+
+
+def settle_up(session: Session, actor_id: str, event_id: str) -> SettleUp:
+    """Everyone's balance and the transfers that make everyone even (members only)."""
+    event, _ = require_member(session, event_id, actor_id)
+    books = _books(session, event_id)
+    nets = net_balances(books.paid, books.owed, books.sent)
+
+    members = set(
+        session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
+    )
+    in_books = (
+        {u for u, _ in books.paid}
+        | {u for u, _ in books.owed}
+        | {u for s, r, _ in books.sent for u in (s, r)}
+    )
+    people = members | in_books
+    names = {
+        u.id: u.display_name for u in session.exec(select(User).where(col(User.id).in_(people)))
+    }
 
     def total(pairs: list[tuple[str, int]], user: str) -> int:
         return sum(amount for who, amount in pairs if who == user)
@@ -72,14 +100,15 @@ def settle_up(session: Session, actor_id: str, event_id: str) -> SettleUp:
     balances = [
         Balance(
             user_id=user,
-            name=name,
-            paid_minor=total(paid, user),
-            share_minor=total(owed, user),
-            sent_minor=sum(a for s, _, a in sent if s == user),
-            received_minor=sum(a for _, r, a in sent if r == user),
+            name=names.get(user, user),
+            in_event=user in members,
+            paid_minor=total(books.paid, user),
+            share_minor=total(books.owed, user),
+            sent_minor=sum(a for s, _, a in books.sent if s == user),
+            received_minor=sum(a for _, r, a in books.sent if r == user),
             net_minor=nets.get(user, 0),
         )
-        for user, name in sorted(names.items(), key=lambda kv: (kv[1].casefold(), kv[0]))
+        for user in sorted(people, key=lambda u: (names.get(u, u).casefold(), u))
     ]
     transfers = [
         TransferView(
