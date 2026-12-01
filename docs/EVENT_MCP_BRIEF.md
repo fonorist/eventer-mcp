@@ -171,6 +171,8 @@ expense is re-decided (labels / lists edited), removed guests who shared it keep
 silently - but the host can always fix it by hand: split_among names exactly who shares it, exclude drops someone.
 Removed guests can only LOSE shares, never gain new ones (they can't see or dispute charges): new expenses accept
 current members only; an edit may exclude a removed guest, or keep one who already shares that expense.
+A removed guest's balance never gets worse unless the host changes it: their share is capped at what it was
+(the rest goes to current members), and members can only pay them back what they're still owed.
 Every member sees every expense and payment.
 (Superseded 2026-12-01 choices: live shares; removed guest's money deleted - both gave wrong totals, see review.)
 

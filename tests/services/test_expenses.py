@@ -728,7 +728,7 @@ def test_new_expense_cannot_charge_a_removed_guest(session: Session, party: Part
     remove_guest(session, party["george"], party["event"], party["dana"])
 
     # Act + Assert
-    with pytest.raises(InvalidInput, match="isn't in this event"):
+    with pytest.raises(InvalidInput, match="was removed"):
         expenses.add_expense(
             session,
             party["alex"],
@@ -757,7 +757,7 @@ def test_editing_cannot_add_a_removed_guest_to_an_expense(session: Session, part
     remove_guest(session, party["george"], party["event"], party["dana"])
 
     # Act + Assert
-    with pytest.raises(InvalidInput, match="isn't in this event"):
+    with pytest.raises(InvalidInput, match="was removed"):
         expenses.update_expense(session, party["alex"], expense_id, split_among=[party["dana"]])
 
 
@@ -810,3 +810,90 @@ def test_item_deleted_meanwhile_says_not_found(session: Session, party: Party) -
     # Act + Assert
     with pytest.raises(NotFound, match="not found"):
         items._lock(session, item)  # pyright: ignore[reportPrivateUsage]
+
+
+# --- fourth review (2026-12-02): a removed guest's balance never gets worse ----------------
+
+
+@pytest.fixture
+def dinner_dana_removed(session: Session, party: Party) -> str:
+    """Alex paid ₪300 dinner for 3; Dana was then removed owing ₪100. Returns the expense id."""
+    expense_id = expenses.add_expense(
+        session, party["alex"], party["event"], amount="300", description="Dinner"
+    ).expense.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+    return expense_id
+
+
+def test_raising_the_amount_doesnt_raise_a_removed_guests_share(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Act - the payer (not the host) raises ₪300 to ₪3000
+    view = expenses.update_expense(session, party["alex"], dinner_dana_removed, amount="3000")
+
+    # Assert - Dana stays at ₪100; the rest goes to the current members
+    assert shares(view) == {"Alex": 145000, "Dana": 10000, "George": 145000}
+
+
+def test_only_list_of_a_removed_guest_cant_raise_her_share(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Act + Assert - "only Dana" would make her owe the whole ₪300
+    with pytest.raises(InvalidInput, match="would raise the share of Dana"):
+        expenses.update_expense(
+            session, party["alex"], dinner_dana_removed, split_among=[party["dana"]]
+        )
+
+
+def test_label_edit_doesnt_raise_a_removed_guests_share(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Arrange - George doesn't drink, so an 'alcohol' label drops him
+    update_my_membership(session, party["george"], party["event"], excludes=["alcohol"])
+
+    # Act
+    view = expenses.update_expense(
+        session, party["alex"], dinner_dana_removed, contains=["alcohol"]
+    )
+
+    # Assert - Dana capped at ₪100, Alex takes the rest
+    assert shares(view) == {"Alex": 20000, "Dana": 10000}
+
+
+def test_paying_a_removed_guest_cant_create_a_debt(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Act + Assert - Dana owes money, so "I paid Dana ₪500" can't be recorded
+    with pytest.raises(InvalidInput, match="only pay back"):
+        expenses.record_payment(
+            session, party["alex"], party["event"], to_user=party["dana"], amount="500"
+        )
+
+
+def test_paying_back_a_removed_guest_up_to_what_they_are_owed(
+    session: Session, party: Party
+) -> None:
+    # Arrange - Dana paid ₪300 for all 3 (owed ₪200), then was removed
+    expenses.add_expense(session, party["dana"], party["event"], amount="300", description="Dinner")
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act - Alex pays back his ₪100: fine; ₪150 more would be too much
+    expenses.record_payment(
+        session, party["alex"], party["event"], to_user=party["dana"], amount="100"
+    )
+
+    # Assert
+    with pytest.raises(InvalidInput, match=r"still owed \(₪100\.00\)"):
+        expenses.record_payment(
+            session, party["alex"], party["event"], to_user=party["dana"], amount="150"
+        )
+
+
+def test_host_can_still_fix_a_removed_guests_share(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Act - the host may change anything by hand
+    view = expenses.update_expense(session, party["george"], dinner_dana_removed, amount="3000")
+
+    # Assert
+    assert shares(view) == {"Alex": 100000, "Dana": 100000, "George": 100000}
