@@ -1,13 +1,20 @@
 """Expenses and payments (M4 task 4.2): who pays, who shares, fixing mistakes."""
 
+import contextlib
+import threading
+from pathlib import Path
+
 import pytest
 from sqlmodel import Session
 
+from eventer_mcp.db import init_db, make_engine, session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
-from eventer_mcp.models import Expense
-from eventer_mcp.services import events, expenses, invites, items, shopping
+from eventer_mcp.models import Expense, Membership, Role
+from eventer_mcp.services import balances, events, expenses, invites, items, shopping
 from eventer_mcp.services.balances import settle_up
+from eventer_mcp.services.events import create_event
 from eventer_mcp.services.guests import remove_guest, update_my_membership
+from eventer_mcp.services.users import create_user
 
 from .helpers import AddGuest, NewUser, Party
 
@@ -897,3 +904,102 @@ def test_host_can_still_fix_a_removed_guests_share(
 
     # Assert
     assert shares(view) == {"Alex": 100000, "Dana": 100000, "George": 100000}
+
+
+# --- fifth review (2026-12-02): last paths that could worsen a removed guest ---------------
+
+
+def test_receiver_cant_delete_a_removed_guests_payment(session: Session, party: Party) -> None:
+    """R5: Dana paid Alex ₪100, then was removed - Alex can't wipe that out behind her back."""
+    # Arrange
+    payment_id = expenses.record_payment(
+        session, party["dana"], party["event"], to_user=party["alex"], amount="100"
+    ).payment.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act + Assert
+    with pytest.raises(Forbidden, match="Dana was removed; only the host"):
+        expenses.delete_payment(session, party["alex"], payment_id)
+
+
+def test_host_can_delete_a_removed_guests_payment(session: Session, party: Party) -> None:
+    # Arrange
+    payment_id = expenses.record_payment(
+        session, party["dana"], party["event"], to_user=party["alex"], amount="100"
+    ).payment.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act
+    gone = expenses.delete_payment(session, party["george"], payment_id)
+
+    # Assert
+    assert gone.from_name == "Dana"
+
+
+def test_lowering_the_amount_lowers_a_removed_guests_share_too(
+    session: Session, party: Party, dinner_dana_removed: str
+) -> None:
+    # Act - the payer fixes ₪300 to ₪150: Dana's share goes DOWN, which is always fine
+    view = expenses.update_expense(session, party["alex"], dinner_dana_removed, amount="150")
+
+    # Assert
+    assert shares(view) == {"Alex": 5000, "Dana": 5000, "George": 5000}
+
+
+def test_two_repayments_at_once_cant_overpay_a_removed_guest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R6: Dana is owed ₪300; Alex and Maya each pay her ₪200 at the same moment.
+
+    A barrier after "read what she's owed" makes both calls pass that check IF the code
+    reads before locking. With lock-then-read, the second waits on her lock, the barrier
+    times out, and it then sees only ₪100 owed and is refused.
+    """
+    # Arrange - Dana paid ₪400 for 4 people (owed ₪300), then was removed
+    engine = make_engine(f"sqlite:///{(tmp_path / 'repay-race.db').as_posix()}")
+    init_db(engine)
+    with session_scope(engine) as s:
+        george, dana, alex, maya = (
+            create_user(s, n).user.id for n in ("George", "Dana", "Alex", "Maya")
+        )
+        event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
+        for guest in (dana, alex, maya):
+            s.add(Membership(event_id=event_id, user_id=guest, role=Role.GUEST))
+        s.flush()
+        expenses.add_expense(s, dana, event_id, amount="400", description="Dinner")
+        remove_guest(s, george, event_id, dana)
+
+    barrier = threading.Barrier(2, timeout=1)
+    real_net_of = expenses.net_of
+
+    def read_then_wait(session: Session, event: str, user: str) -> int:
+        owed = real_net_of(session, event, user)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait()  # both meet here only if neither is blocked by the lock
+        return owed
+
+    monkeypatch.setattr(expenses, "net_of", read_then_wait)
+    results: list[str] = []
+
+    def pay(user: str) -> None:
+        try:
+            with session_scope(engine) as s:
+                expenses.record_payment(s, user, event_id, to_user=dana, amount="200")
+            results.append("ok")
+        except InvalidInput:
+            results.append("refused")
+        except Exception as error:  # noqa: BLE001 - anything else is the bug we look for
+            results.append(type(error).__name__)
+
+    threads = [threading.Thread(target=pay, args=(u,)) for u in (alex, maya)]
+
+    # Act
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    # Assert - one repayment went through, the other was refused; Dana isn't overpaid
+    with session_scope(engine) as s:
+        dana_net = balances.net_of(s, event_id, dana)
+    assert (sorted(results), dana_net) == (["ok", "refused"], 10000)

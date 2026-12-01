@@ -25,12 +25,21 @@ Rules (decided with George; revised 2026-12-02 after review - see the brief):
   sender ("I paid Anna") or the receiver ("Dana paid me" - also for removed guests who
   paid in cash). The sender, the receiver or the host can delete a payment.
 - A removed guest stays in the books: their expenses, shares and payments still count,
-  and settle-up shows them by name (decided 2026-12-02).
+  and settle-up shows them by name (decided 2026-12-02). They can't see or dispute
+  anything any more, so their balance never gets WORSE unless the host changes it:
+  * no new shares: new expenses name current members only; an edit may only keep or
+    drop a removed guest who already shares it;
+  * their share is capped at what it was - when an expense is re-split, the rest goes
+    to the current members (refused if there are none);
+  * members can only pay them back what they're still owed (under a lock);
+  * only the host can delete a payment they sent.
 - Every member sees every expense and payment.
 
-Locking: changing or deleting an expense takes its row lock first (_lock: UPDATE
-updated_at, then refresh), so two edits of one expense run one after the other and
-the second works on fresh rows - on SQLite and Postgres alike.
+Locking ("write first to take the lock", then read):
+- changing or deleting an expense takes its row lock (_lock), so two edits of one
+  expense run one after the other and the second works on fresh rows;
+- paying back a removed guest locks their RemovedGuest row before reading what they're
+  owed (_lock_removed_guest), so two repayments can't both pass the cap.
 """
 
 from collections.abc import Iterable, Sequence
@@ -52,6 +61,7 @@ from eventer_mcp.models import (
     Item,
     Membership,
     Payment,
+    RemovedGuest,
     Role,
     User,
     utcnow,
@@ -164,10 +174,10 @@ def _save_shares(
                 f"This would raise the share of {removed}, who was removed from the event and "
                 "can't see it. Exclude them or keep their share (or ask the host)."
             )
-        for user_id, extra in zip(
-            current, split_by_weights(excess, [1] * len(current)) if excess else [], strict=False
-        ):
-            shares[user_id] += extra
+        if excess:
+            extras = split_by_weights(excess, [1] * len(current))
+            for user_id, extra in zip(current, extras, strict=True):
+                shares[user_id] += extra
     for old in old_rows:
         session.delete(old)
     session.flush()
@@ -367,6 +377,16 @@ def _lock(session: Session, expense: Expense) -> None:
     session.refresh(expense)
 
 
+def _lock_removed_guest(session: Session, event_id: str, user_id: str) -> None:
+    """Take a lock per removed guest (a no-op UPDATE of their RemovedGuest row) before
+    reading their balance - same "write first to take the lock" idea as _lock."""
+    session.connection().execute(
+        update(RemovedGuest)
+        .where(col(RemovedGuest.event_id) == event_id, col(RemovedGuest.user_id) == user_id)
+        .values(removed_at=RemovedGuest.removed_at)
+    )
+
+
 def _require_payer_or_host(
     expense: Expense, membership: Membership, actor_id: str, verb: str
 ) -> None:
@@ -545,6 +565,9 @@ def record_payment(
     if removed and membership.role != Role.HOST:
         # Paying a removed guest can only pay them BACK, never create a new debt they
         # can't see or dispute (review 2026-12-02). "Received from" them is always fine.
+        # Lock first, then read what they're owed: two members paying them back at the
+        # same moment take turns, so they can't both pass the check.
+        _lock_removed_guest(session, event_id, receiver)
         owed = max(net_of(session, event_id, receiver), 0)
         if amount_minor > owed:
             name = _names(session, [receiver]).get(receiver, receiver)
@@ -572,6 +595,12 @@ def delete_payment(session: Session, actor_id: str, payment_id: str) -> PaymentV
         raise Forbidden(
             "Only whoever sent it, whoever it was to, or the host can delete a payment."
         )
+    is_host = membership.role == Role.HOST
+    if not is_host and get_membership(session, payment.event_id, payment.from_user) is None:
+        # Deleting a removed guest's payment would raise their debt where they can't see
+        # it (review 2026-12-02): the receiver's "it never arrived" needs the host now.
+        name = _names(session, [payment.from_user]).get(payment.from_user, payment.from_user)
+        raise Forbidden(f"{name} was removed; only the host can delete their payments.")
     event = session.get(Event, payment.event_id)
     if event is None:  # pragma: no cover - impossible: membership exists
         raise LookupError(f"Event {payment.event_id} is missing")
