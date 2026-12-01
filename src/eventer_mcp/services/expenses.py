@@ -14,27 +14,30 @@ Rules (decided with George; revised 2026-12-02 after review - see the brief):
   later doesn't change old expenses. Shares are exact to the agora (split.py), the
   leftover agorot in user-id order.
 - Editing: changing only the amount re-splits it among the SAME people (fixing a typo
-  never changes who pays). Changing the labels or the only/except list decides again
-  among the current members.
+  never changes who pays). Changing the labels or the only/except list decides again:
+  current members by the rules, and people removed from the event who already shared
+  it KEEP their place (money never moves silently, decided 2026-12-02). The host can
+  always fix it by hand: split_among names exactly who shares it, exclude drops
+  someone - both accept removed guests who are still in the books.
 - An expense can be linked to an item ("my 2 bottles of the wine"): it takes the item's
   name and labels unless others are given. Each person records what THEY paid.
-- The payer or the host can change or delete an expense. The sender, the receiver or
-  the host can delete a payment (so nobody can wipe out a debt with a fake payment).
+- The payer or the host can change or delete an expense. A payment is recorded by the
+  sender ("I paid Anna") or the receiver ("Dana paid me" - also for removed guests who
+  paid in cash). The sender, the receiver or the host can delete a payment.
 - A removed guest stays in the books: their expenses, shares and payments still count,
   and settle-up shows them by name (decided 2026-12-02).
 - Every member sees every expense and payment.
 
-No lock (unlike items): no change reads a value and then decides based on it (there's
-no "how much is left" check). On SQLite writers queue, so two edits of one expense
-run one after the other and the later one wins. Postgres (M6): two edits at once can
-clash on the share rows -> IntegrityError -> "please try again" (tools/_run.py).
+Locking: changing or deleting an expense takes its row lock first (_lock: UPDATE
+updated_at, then refresh), so two edits of one expense run one after the other and
+the second works on fresh rows - on SQLite and Postgres alike.
 """
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import delete
+from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from eventer_mcp import labels
@@ -56,6 +59,7 @@ from eventer_mcp.models import (
 from eventer_mcp.money import AmountInput, parse_amount
 from eventer_mcp.services._perms import get_membership, require_member
 from eventer_mcp.services._validate import clean_text
+from eventer_mcp.services.balances import in_books
 
 EXPENSE_NOT_FOUND = "Expense '{}' not found. Use list_expenses to see the event's expenses."
 PAYMENT_NOT_FOUND = "Payment '{}' not found. Use list_expenses to see the event's payments."
@@ -103,39 +107,61 @@ class ExpenseList:
 
 
 def _qualifying(
-    session: Session, event_id: str, contains: labels.Labels, rules: Sequence[ExpenseSplit]
+    session: Session,
+    event_id: str,
+    contains: labels.Labels,
+    rules: Sequence[ExpenseSplit],
+    previous: Iterable[str] = (),
 ) -> list[str]:
-    """Current members who share an expense with these labels and only/except rules,
-    sorted by user id. May be empty (callers refuse that)."""
+    """Who shares an expense, sorted by user id. May be empty (callers refuse that).
+
+    only-list ("split_among"): exactly the people named (members or removed guests).
+    Otherwise: current members by labels minus the except-list, PLUS `previous` sharers
+    who were removed from the event (they keep their place unless excluded)."""
     only = {r.user_id for r in rules if r.shares}
     never = {r.user_id for r in rules if not r.shares}
-    members = session.exec(select(Membership).where(Membership.event_id == event_id)).all()
     if only:
-        people = [m.user_id for m in members if m.user_id in only]
-    else:
-        people = [
-            m.user_id
-            for m in members
-            if m.user_id not in never and not labels.from_db(m.excludes) & contains
-        ]
-    return sorted(people)
+        return sorted(only)
+    members = session.exec(select(Membership).where(Membership.event_id == event_id)).all()
+    current = {m.user_id for m in members}
+    people = {
+        m.user_id
+        for m in members
+        if m.user_id not in never and not labels.from_db(m.excludes) & contains
+    }
+    removed = {p for p in previous if p not in current and p not in never}
+    return sorted(people | removed)
 
 
 def _save_shares(session: Session, expense: Expense, people: list[str]) -> None:
-    """Split the amount exactly among `people` (user-id order) and store it."""
-    session.connection().execute(
-        delete(ExpenseShare).where(col(ExpenseShare.expense_id) == expense.id)
-    )
+    """Split the amount exactly among `people` (user-id order) and store it.
+    Old rows are deleted through the ORM (not raw SQL), so the session never holds a
+    stale copy that clashes with the new rows."""
+    old_rows = session.exec(select(ExpenseShare).where(ExpenseShare.expense_id == expense.id))
+    for old in old_rows.all():
+        session.delete(old)
+    session.flush()
     amounts = split_by_weights(expense.amount_minor, [1] * len(people))
     for user_id, amount in zip(people, amounts, strict=True):
         session.add(ExpenseShare(expense_id=expense.id, user_id=user_id, amount_minor=amount))
     session.flush()
 
 
+def _sharers_now(session: Session, expense: Expense) -> list[str]:
+    query = select(ExpenseShare.user_id).where(ExpenseShare.expense_id == expense.id)
+    return sorted(session.exec(query).all())
+
+
 def _decide_shares(session: Session, expense: Expense) -> None:
     """(Re)decide who shares the expense from its labels and rules, then store shares."""
     rules = session.exec(select(ExpenseSplit).where(ExpenseSplit.expense_id == expense.id)).all()
-    people = _qualifying(session, expense.event_id, labels.from_db(expense.contains), rules)
+    people = _qualifying(
+        session,
+        expense.event_id,
+        labels.from_db(expense.contains),
+        rules,
+        previous=_sharers_now(session, expense),
+    )
     if not people:
         raise InvalidInput(
             "Nobody is left to share this expense: everyone is excluded or doesn't consume "
@@ -218,11 +244,18 @@ def _view_one(session: Session, expense: Expense) -> ExpenseView:
 # --- validation ------------------------------------------------------------------------
 
 
+def _known(session: Session, event_id: str, user_id: str) -> bool:
+    """A member, or someone removed who's still in the event's books."""
+    if get_membership(session, event_id, user_id) is not None:
+        return True
+    return user_id in in_books(session, event_id)
+
+
 def _member_ids(session: Session, event_id: str, user_ids: list[str], field: str) -> list[str]:
-    """Every id must be a member of the event; returns them de-duplicated, sorted."""
+    """Every id must be in the event (or its books); returns them de-duplicated, sorted."""
     unique = sorted(set(user_ids))
     for user_id in unique:
-        if get_membership(session, event_id, user_id) is None:
+        if not _known(session, event_id, user_id):
             raise InvalidInput(
                 f"{field}: '{user_id}' isn't in this event. Use list_guests for ids."
             )
@@ -268,6 +301,15 @@ def _get_expense(session: Session, actor_id: str, expense_id: str) -> tuple[Expe
     if expense is None or membership is None:
         raise NotFound(EXPENSE_NOT_FOUND.format(expense_id))
     return expense, membership
+
+
+def _lock(session: Session, expense: Expense) -> None:
+    """Take the expense's row lock (UPDATE), then reload it: a second edit of the same
+    expense waits here and then works on fresh rows."""
+    session.connection().execute(
+        update(Expense).where(col(Expense.id) == expense.id).values(updated_at=utcnow())
+    )
+    session.refresh(expense)
 
 
 def _require_payer_or_host(
@@ -348,6 +390,7 @@ def update_expense(
     fields = (amount, description, contains, split_among, exclude, item_id)
     if all(v is None for v in fields):
         raise InvalidInput("Nothing to update. Pass at least one field to change.")
+    _lock(session, expense)
     if amount is not None:
         expense.amount_minor = parse_amount(amount)
     if description is not None:
@@ -356,7 +399,6 @@ def update_expense(
         expense.contains = labels.to_db(labels.item_labels(contains))
     if item_id is not None:
         expense.item_id = _item_in_event(session, expense.event_id, item_id).id if item_id else None
-    expense.updated_at = utcnow()
     session.add(expense)
     session.flush()
 
@@ -375,6 +417,7 @@ def delete_expense(session: Session, actor_id: str, expense_id: str) -> ExpenseV
     """Delete an expense (whoever paid it, or the host). Returns what was deleted."""
     expense, membership = _get_expense(session, actor_id, expense_id)
     _require_payer_or_host(expense, membership, actor_id, "delete")
+    _lock(session, expense)
     gone = _view_one(session, expense)
     for row in [
         *session.exec(select(ExpenseShare).where(ExpenseShare.expense_id == expense.id)),
@@ -419,24 +462,37 @@ def list_expenses(session: Session, actor_id: str, event_id: str) -> ExpenseList
 
 
 def record_payment(
-    session: Session, actor_id: str, event_id: str, *, to_user: str, amount: AmountInput
+    session: Session,
+    actor_id: str,
+    event_id: str,
+    *,
+    amount: AmountInput,
+    to_user: str | None = None,
+    from_user: str | None = None,
 ) -> PaymentView:
-    """Record that the caller sent `amount` to `to_user` (e.g. settling up).
-    to_user may also be someone removed from the event who's still owed money."""
+    """Record a payment the caller SENT (to_user="...") or RECEIVED (from_user="...").
+
+    Exactly one of them; the other side is the caller. "Received" covers someone who
+    paid you in cash - including a guest who was removed but is still in the books.
+    """
     event, _ = require_member(session, event_id, actor_id)
-    if to_user == actor_id:
-        raise InvalidInput("You can't pay yourself. to_user must be someone else in the event.")
-    if get_membership(session, event_id, to_user) is None and not _in_books(
-        session, event_id, to_user
-    ):
-        raise InvalidInput(f"'{to_user}' isn't in this event. Use list_guests for user ids.")
+    if (to_user is None) == (from_user is None):
+        raise InvalidInput(
+            "Pass to_user (money you sent) or from_user (money you received), not both."
+        )
+    other = to_user if to_user is not None else from_user
+    if other == actor_id:
+        raise InvalidInput("You can't pay yourself. Name someone else in the event.")
+    if other is None or not _known(session, event_id, other):
+        raise InvalidInput(f"'{other}' isn't in this event. Use list_guests for user ids.")
+    sender, receiver = (actor_id, other) if to_user is not None else (other, actor_id)
     payment = Payment(
-        event_id=event_id, from_user=actor_id, to_user=to_user, amount_minor=parse_amount(amount)
+        event_id=event_id, from_user=sender, to_user=receiver, amount_minor=parse_amount(amount)
     )
     session.add(payment)
     session.flush()
-    names = _names(session, [actor_id, to_user])
-    return PaymentView(payment, names[actor_id], names[to_user], event.currency)
+    names = _names(session, [sender, receiver])
+    return PaymentView(payment, names[sender], names[receiver], event.currency)
 
 
 def delete_payment(session: Session, actor_id: str, payment_id: str) -> PaymentView:
@@ -463,14 +519,3 @@ def delete_payment(session: Session, actor_id: str, payment_id: str) -> PaymentV
     session.delete(payment)
     session.flush()
     return gone
-
-
-def _in_books(session: Session, event_id: str, user_id: str) -> bool:
-    """Does this (possibly removed) person appear in the event's money?"""
-    paid = select(Expense.id).where(Expense.event_id == event_id, Expense.paid_by == user_id)
-    shared = (
-        select(ExpenseShare.expense_id)
-        .join(Expense, col(Expense.id) == col(ExpenseShare.expense_id))
-        .where(Expense.event_id == event_id, ExpenseShare.user_id == user_id)
-    )
-    return any(session.exec(q.limit(1)).first() is not None for q in (paid, shared))

@@ -86,7 +86,7 @@ def update_my_membership(
 @dataclass(frozen=True)
 class Removal:
     name: str  # the removed guest's display name
-    santa: santa.Redraw | None  # Santa circle: 'redrawn' (fresh circle), 'cleared', or untouched
+    santa_redraw: santa.Redraw | None  # Santa circle: 'redrawn', 'cleared', or untouched
     # Their money stays in the books (decided 2026-12-02): > 0 they're still owed this,
     # < 0 they still owe it; settle-up keeps showing them by name.
     net_minor: int
@@ -121,7 +121,7 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
 
     return Removal(
         name=name,
-        santa=redraw,
+        santa_redraw=redraw,
         net_minor=balances.net_of(session, event_id, user_id),
         currency=event.currency,
     )

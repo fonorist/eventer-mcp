@@ -376,7 +376,7 @@ class ExpenseOut(BaseModel):
     contains: list[str]
     split: Split  # "everyone" (who consumes it) | "only" (named people) | "except" (named)
     named: list[str]  # the people in the only/except list
-    shares: list[ShareOut]  # who pays how much of it TODAY (follows current members)
+    shares: list[ShareOut]  # who pays how much (fixed when added / last re-decided)
 
 
 class ExpenseResult(BaseModel):

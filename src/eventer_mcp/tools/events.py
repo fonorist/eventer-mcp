@@ -283,12 +283,12 @@ def register(mcp: MCPServer) -> None:
                 summary += " " + schemas.removed_guest_money(
                     removal.name, removal.net_minor, removal.currency
                 )
-            if removal.santa == "redrawn":
+            if removal.santa_redraw == "redrawn":
                 summary += (
                     " Secret Santa was drawn again for everyone still taking part - each"
                     " person should check my_santa_target again."
                 )
-            elif removal.santa == "cleared":
+            elif removal.santa_redraw == "cleared":
                 summary += (
                     " A new Secret Santa circle isn't possible with the current exclusions, so"
                     " the draw was cleared - fix the exclusions and run santa_draw again."

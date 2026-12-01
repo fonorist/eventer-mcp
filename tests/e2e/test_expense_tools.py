@@ -172,3 +172,29 @@ async def test_list_summary(app: Harness) -> None:
 
     # Assert
     assert listed["summary"].startswith("2 expense(s), ₪150.00 in total; 0 payment(s).")
+
+
+async def test_removed_guest_who_paid_is_still_owed(app: Harness) -> None:
+    # Arrange - Alex paid ₪300 for all 3
+    event_id = await _party(app)
+    await app.ok("add_expense", "Alex", event_id=event_id, amount="300", description="Dinner")
+
+    # Act
+    removed = await app.ok("remove_guest", "George", event_id=event_id, user_id=app.ids["Alex"])
+
+    # Assert
+    assert "Alex is still owed ₪200.00; it stays in settle_up." in removed["summary"]
+
+
+async def test_receiver_records_a_payment(app: Harness) -> None:
+    # Arrange
+    event_id = await _party(app)
+    await app.ok("add_expense", "George", event_id=event_id, amount="300", description="Dinner")
+
+    # Act - George got ₪100 from Dana in cash
+    got = await app.ok(
+        "record_payment", "George", event_id=event_id, from_user=app.ids["Dana"], amount="100"
+    )
+
+    # Assert
+    assert got["summary"] == "Recorded: Dana paid George ₪100.00."

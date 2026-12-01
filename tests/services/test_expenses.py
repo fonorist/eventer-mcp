@@ -611,3 +611,105 @@ def test_unknown_payment_is_not_found(session: Session, party: Party) -> None:
     # Act + Assert
     with pytest.raises(NotFound, match="Payment 'pay_nope' not found"):
         expenses.delete_payment(session, party["george"], "pay_nope")
+
+
+# --- second review (2026-12-02): removed guests and payments ------------------------------
+
+
+def plan_of(session: Session, party: Party) -> list[tuple[str, str, int]]:
+    result = settle_up(session, party["george"], party["event"])
+    return [(t.payer_name, t.payee_name, t.amount_minor) for t in result.transfers]
+
+
+def test_paying_back_a_removed_guest_who_only_sent_money(session: Session, party: Party) -> None:
+    """N1: Dana sent George a ₪100 advance and was removed - George can pay it back."""
+    # Arrange
+    expenses.record_payment(
+        session, party["dana"], party["event"], to_user=party["george"], amount="100"
+    )
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act
+    expenses.record_payment(
+        session, party["george"], party["event"], to_user=party["dana"], amount="100"
+    )
+
+    # Assert
+    assert plan_of(session, party) == []
+
+
+def test_receiver_records_cash_from_a_removed_guest(session: Session, party: Party) -> None:
+    """N5: Alex owed ₪100, was removed, then paid George in cash."""
+    # Arrange
+    expenses.add_expense(
+        session, party["george"], party["event"], amount="300", description="Dinner"
+    )
+    remove_guest(session, party["george"], party["event"], party["alex"])
+
+    # Act
+    view = expenses.record_payment(
+        session, party["george"], party["event"], from_user=party["alex"], amount="100"
+    )
+
+    # Assert - Alex is settled; only Dana's ₪100 is left
+    assert (view.from_name, view.to_name) == ("Alex", "George")
+    assert plan_of(session, party) == [("Dana", "George", 10000)]
+
+
+@pytest.mark.parametrize("sides", [{}, {"to_user": "x", "from_user": "y"}])
+def test_payment_needs_exactly_one_other_side(
+    session: Session, party: Party, sides: dict[str, str]
+) -> None:
+    # Act + Assert
+    with pytest.raises(InvalidInput, match="to_user .* or from_user"):
+        expenses.record_payment(session, party["george"], party["event"], amount="1", **sides)
+
+
+def test_editing_labels_keeps_a_removed_guests_share(session: Session, party: Party) -> None:
+    """N3: money never moves silently - Dana keeps her place after removal."""
+    # Arrange - dinner for 3, then Dana is removed
+    expense_id = expenses.add_expense(
+        session, party["george"], party["event"], amount="300", description="Dinner"
+    ).expense.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act - the host adds a label
+    view = expenses.update_expense(session, party["george"], expense_id, contains=["meat"])
+
+    # Assert
+    assert shares(view) == {"Alex": 10000, "Dana": 10000, "George": 10000}
+
+
+def test_host_can_take_a_removed_guest_out_by_hand(session: Session, party: Party) -> None:
+    """N3: ...but the host can always fix it: exclude names a removed guest too."""
+    # Arrange
+    expense_id = expenses.add_expense(
+        session, party["george"], party["event"], amount="300", description="Dinner"
+    ).expense.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act
+    view = expenses.update_expense(session, party["george"], expense_id, exclude=[party["dana"]])
+
+    # Assert
+    assert shares(view) == {"Alex": 15000, "George": 15000}
+
+
+def test_only_list_of_a_removed_guest_survives_a_label_edit(session: Session, party: Party) -> None:
+    """N3: an only-list naming only removed people no longer fails with 'Nobody is left'."""
+    # Arrange
+    expense_id = expenses.add_expense(
+        session,
+        party["george"],
+        party["event"],
+        amount="100",
+        description="Dana's ticket",
+        split_among=[party["dana"]],
+    ).expense.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act
+    view = expenses.update_expense(session, party["george"], expense_id, contains=["alcohol"])
+
+    # Assert
+    assert shares(view) == {"Dana": 10000}

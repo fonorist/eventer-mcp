@@ -142,7 +142,7 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `update_expense(expense_id, …, item_id?)` / `delete_expense(expense_id)` | payer or host | amount only → same people; labels/lists → re-decided; `[]` clears a list; `item_id=''` unlinks |
 | | `list_expenses(event_id)` | member | expenses with their shares, and payments |
 | | `settle_up(event_id)` | member | everyone's balance (paid, share, payments, net; removed guests with money included) + the transfers that settle it (one tool: same calculation) |
-| | `record_payment(event_id, to_user, amount)` / `delete_payment(payment_id)` | member / sender, receiver or host | payer = caller; to_user may be a removed guest still in the books |
+| | `record_payment(event_id, amount, to_user? \| from_user?)` / `delete_payment(payment_id)` | member / sender, receiver or host | money you sent (to_user) or received (from_user, e.g. cash); works with removed guests still in the books |
 
 **Resources:** `event://{event_id}/summary`, `event://{event_id}/shopping-list`
 **Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
@@ -166,10 +166,11 @@ edit of the labels / lists can re-decide to include them), and changing what you
 share. Fixing only the amount keeps the same people. Nobody qualifying = refused. The payer or the host can edit or
 delete an expense; the sender, the receiver (a payment that never arrived) or the host can delete a payment.
 Removing a guest keeps their money in the books: their expenses, shares and payments still count, settle_up shows
-them by name, and others can record paying them back. Every member sees every expense and payment.
+them by name, and others can record paying them back or receiving their cash ("Dana paid me", from_user). When an
+expense is re-decided (labels / lists edited), removed guests who shared it keep their place - money never moves
+silently - but the host can always fix it by hand: split_among names exactly who shares it, exclude drops someone
+(both accept removed guests still in the books). Every member sees every expense and payment.
 (Superseded 2026-12-01 choices: live shares; removed guest's money deleted - both gave wrong totals, see review.)
-Known limit: a removed guest can't record a payment they send (they're not a member) - the receiver can't record
-"I received" yet; the host can edit the expense instead. Maybe later: record a received payment.
 
 Items (decided 2026-11-30, after the M2 review):
 - `claim_item(quantity=N)` SETS the caller's total (safe to retry; smaller = reduce; 0 = drop).

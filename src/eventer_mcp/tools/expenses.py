@@ -89,7 +89,11 @@ def register(mcp: MCPServer) -> None:
         split_among: UserIds = None,
         exclude: UserIds = None,
         item_id: Annotated[
-            str | None, Field(description="Link to an item (from shopping_list); '' unlinks.")
+            str | None,
+            Field(
+                description="Link to an item (from shopping_list); '' unlinks. Doesn't change "
+                "the labels - pass contains for that."
+            ),
         ] = None,
     ) -> schemas.ExpenseResult:
         """Fix an expense (whoever paid it, or the host). Pass only what changes.
@@ -142,16 +146,21 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(title="Record payment", annotations=ADDITIVE)
     def record_payment(
         event_id: EventId,
-        to_user: Annotated[
-            str, Field(description="Who YOU paid: their user id (from list_guests)")
-        ],
         amount: Amount,
+        to_user: Annotated[
+            str | None, Field(description="Money YOU sent: who you paid (user id, list_guests)")
+        ] = None,
+        from_user: Annotated[
+            str | None, Field(description="Money YOU received: who paid you (user id)")
+        ] = None,
     ) -> schemas.PaymentResult:
-        """Record money YOU sent to someone to settle up ("I sent Anna ₪100")."""
+        """Record a payment to settle up: money YOU sent ("I sent Anna ₪100" -> to_user)
+        or money YOU received ("Dana paid me ₪100 in cash" -> from_user). Exactly one.
+        Works with removed guests who are still in settle_up."""
 
         def action(session: Session, actor_id: str) -> schemas.PaymentResult:
             view = expenses.record_payment(
-                session, actor_id, event_id, to_user=to_user, amount=amount
+                session, actor_id, event_id, amount=amount, to_user=to_user, from_user=from_user
             )
             return schemas.PaymentResult(
                 summary=schemas.payment_summary(view), payment=schemas.payment_out(view)

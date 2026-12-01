@@ -69,6 +69,17 @@ def _books(session: Session, event_id: str) -> _Books:
     )
 
 
+def in_books(session: Session, event_id: str) -> set[str]:
+    """Everyone who appears in the event's money: paid, shared, sent or received.
+    The ONE definition (settle_up and record_payment both use it)."""
+    books = _books(session, event_id)
+    return (
+        {u for u, _ in books.paid}
+        | {u for u, _ in books.owed}
+        | {u for s, r, _ in books.sent for u in (s, r)}
+    )
+
+
 def net_of(session: Session, event_id: str, user_id: str) -> int:
     """One person's net balance (used by remove_guest to say what they still owe)."""
     books = _books(session, event_id)
@@ -84,12 +95,7 @@ def settle_up(session: Session, actor_id: str, event_id: str) -> SettleUp:
     members = set(
         session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
     )
-    in_books = (
-        {u for u, _ in books.paid}
-        | {u for u, _ in books.owed}
-        | {u for s, r, _ in books.sent for u in (s, r)}
-    )
-    people = members | in_books
+    people = members | in_books(session, event_id)
     names = {
         u.id: u.display_name for u in session.exec(select(User).where(col(User.id).in_(people)))
     }

@@ -591,7 +591,7 @@ def test_removing_a_guest_after_the_draw_redraws_for_everyone_left(
     # Assert
     after = pairs_of(session, four["event"])
     assert (
-        removal.santa,
+        removal.santa_redraw,
         is_one_circle(after),
         four["maya"] in after,
         four["maya"] in after.values(),
@@ -616,7 +616,11 @@ def test_removal_without_a_possible_circle_clears_the_draw(session: Session, fou
 
     # Assert - nobody is left with a target who's gone; the host must redraw
     status = santa.santa_status(session, four["george"], four["event"])
-    assert (removal.santa, status.drawn, pairs_of(session, four["event"])) == ("cleared", False, {})
+    assert (removal.santa_redraw, status.drawn, pairs_of(session, four["event"])) == (
+        "cleared",
+        False,
+        {},
+    )
 
 
 def test_removing_someone_outside_the_round_changes_nothing(session: Session, four: Party) -> None:
@@ -630,7 +634,7 @@ def test_removing_someone_outside_the_round_changes_nothing(session: Session, fo
     removal = remove_guest(session, four["george"], four["event"], four["maya"])
 
     # Assert
-    assert (removal.santa, pairs_of(session, four["event"])) == (None, before)
+    assert (removal.santa_redraw, pairs_of(session, four["event"])) == (None, before)
 
 
 def test_removal_forgets_the_guests_exclusions(session: Session, four: Party) -> None:
