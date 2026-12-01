@@ -91,22 +91,22 @@ class ExpenseList:
     currency: str
 
 
-# --- who shares what (pure-ish helpers, also used by balances in 4.3) -----------------
+# --- who shares what (also used by services/balances.py) -----------------------------
 
 
 @dataclass(frozen=True)
-class _Members:
+class Members:
     """The event's members and what each doesn't consume."""
 
     excludes: dict[str, labels.Labels]  # user id -> labels they don't consume
 
     @classmethod
-    def load(cls, session: Session, event_id: str) -> "_Members":
+    def load(cls, session: Session, event_id: str) -> "Members":
         rows = session.exec(select(Membership).where(Membership.event_id == event_id)).all()
         return cls({m.user_id: labels.from_db(m.excludes) for m in rows})
 
 
-def _sharers(expense: Expense, rules: Sequence[ExpenseSplit], members: _Members) -> list[str]:
+def _sharers(expense: Expense, rules: Sequence[ExpenseSplit], members: Members) -> list[str]:
     """Who shares this expense today, sorted by user id (see the module docstring)."""
     only = {r.user_id for r in rules if r.shares}
     never = {r.user_id for r in rules if not r.shares}
@@ -119,7 +119,7 @@ def _sharers(expense: Expense, rules: Sequence[ExpenseSplit], members: _Members)
 
 
 def shares_of(
-    expense: Expense, rules: Sequence[ExpenseSplit], members: _Members
+    expense: Expense, rules: Sequence[ExpenseSplit], members: Members
 ) -> list[tuple[str, int]]:
     """(user id, share) for each person sharing the expense; adds up to the amount."""
     people = _sharers(expense, rules, members)
@@ -127,9 +127,7 @@ def shares_of(
     return list(zip(people, amounts, strict=True))
 
 
-def _rules_by_expense(
-    session: Session, expense_ids: Iterable[str]
-) -> dict[str, list[ExpenseSplit]]:
+def rules_by_expense(session: Session, expense_ids: Iterable[str]) -> dict[str, list[ExpenseSplit]]:
     ids = list(expense_ids)
     rules: dict[str, list[ExpenseSplit]] = {i: [] for i in ids}
     if ids:
@@ -147,7 +145,7 @@ def _names(session: Session, user_ids: Iterable[str]) -> dict[str, str]:
 
 
 def _view(
-    session: Session, expense: Expense, rules: Sequence[ExpenseSplit], members: _Members
+    session: Session, expense: Expense, rules: Sequence[ExpenseSplit], members: Members
 ) -> ExpenseView:
     shares = shares_of(expense, rules, members)
     named_ids = [r.user_id for r in rules]
@@ -187,7 +185,7 @@ def _set_rules(
     exclude: list[str] | None,
 ) -> None:
     """Replace the only/except lists that were passed (None = keep, [] = clear)."""
-    current = _rules_by_expense(session, [expense.id])[expense.id]
+    current = rules_by_expense(session, [expense.id])[expense.id]
     only = [r.user_id for r in current if r.shares]
     never = [r.user_id for r in current if not r.shares]
     if split_among is not None:
@@ -212,8 +210,8 @@ def _set_rules(
 def _check_someone_shares(session: Session, expense: Expense) -> None:
     """When an expense is added or changed, someone besides 'the payer by default' must
     actually qualify - otherwise the caller probably made a mistake."""
-    rules = _rules_by_expense(session, [expense.id])[expense.id]
-    members = _Members.load(session, expense.event_id)
+    rules = rules_by_expense(session, [expense.id])[expense.id]
+    members = Members.load(session, expense.event_id)
     only = {r.user_id for r in rules if r.shares}
     never = {r.user_id for r in rules if not r.shares}
     contains = labels.from_db(expense.contains)
@@ -293,8 +291,8 @@ def add_expense(
     return _view(
         session,
         expense,
-        _rules_by_expense(session, [expense.id])[expense.id],
-        _Members.load(session, event_id),
+        rules_by_expense(session, [expense.id])[expense.id],
+        Members.load(session, event_id),
     )
 
 
@@ -330,8 +328,8 @@ def update_expense(
     return _view(
         session,
         expense,
-        _rules_by_expense(session, [expense.id])[expense.id],
-        _Members.load(session, expense.event_id),
+        rules_by_expense(session, [expense.id])[expense.id],
+        Members.load(session, expense.event_id),
     )
 
 
@@ -339,8 +337,8 @@ def delete_expense(session: Session, actor_id: str, expense_id: str) -> ExpenseV
     """Delete an expense (whoever paid it, or the host). Returns what was deleted."""
     expense, membership = _get_expense(session, actor_id, expense_id)
     _require_payer_or_host(expense, membership, actor_id, "delete")
-    rules = _rules_by_expense(session, [expense.id])[expense.id]
-    gone = _view(session, expense, rules, _Members.load(session, expense.event_id))
+    rules = rules_by_expense(session, [expense.id])[expense.id]
+    gone = _view(session, expense, rules, Members.load(session, expense.event_id))
     session.connection().execute(
         delete(ExpenseSplit).where(col(ExpenseSplit.expense_id) == expense.id)
     )
@@ -357,8 +355,8 @@ def list_expenses(session: Session, actor_id: str, event_id: str) -> ExpenseList
         .where(Expense.event_id == event_id)
         .order_by(col(Expense.created_at), col(Expense.id))
     ).all()
-    rules = _rules_by_expense(session, (e.id for e in expenses))
-    members = _Members.load(session, event_id)
+    rules = rules_by_expense(session, (e.id for e in expenses))
+    members = Members.load(session, event_id)
     payments = session.exec(
         select(Payment)
         .where(Payment.event_id == event_id)
