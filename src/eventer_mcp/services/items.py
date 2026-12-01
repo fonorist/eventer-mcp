@@ -119,9 +119,11 @@ def _get_item(session: Session, actor_id: str, item_id: str) -> tuple[Item, Memb
 
 def _lock(session: Session, item: Item) -> None:
     """Lock the item (see module docstring), then reload it: never act on a stale copy."""
-    session.connection().execute(
+    result = session.connection().execute(
         update(Item).where(col(Item.id) == item.id).values(updated_at=utcnow())
     )
+    if result.rowcount == 0:  # deleted by someone else since we loaded it (Postgres)
+        raise NotFound(f"Item '{item.id}' not found. Use the shopping list to see item ids.")
     session.refresh(item)
 
 

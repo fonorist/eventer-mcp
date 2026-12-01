@@ -661,7 +661,7 @@ def test_payment_needs_exactly_one_other_side(
     session: Session, party: Party, sides: dict[str, str]
 ) -> None:
     # Act + Assert
-    with pytest.raises(InvalidInput, match="to_user .* or from_user"):
+    with pytest.raises(InvalidInput, match="exactly one of to_user"):
         expenses.record_payment(session, party["george"], party["event"], amount="1", **sides)
 
 
@@ -713,3 +713,100 @@ def test_only_list_of_a_removed_guest_survives_a_label_edit(session: Session, pa
 
     # Assert
     assert shares(view) == {"Dana": 10000}
+
+
+# --- third review (2026-12-02): removed guests can only LOSE shares ---------------------------
+
+
+def test_new_expense_cannot_charge_a_removed_guest(session: Session, party: Party) -> None:
+    """R1: Dana was removed - nobody can add a ₪500 taxi to her name (she can't see it)."""
+    # Arrange
+    # Dana shared a dinner, so she's still in the books after removal
+    expenses.add_expense(
+        session, party["george"], party["event"], amount="300", description="Dinner"
+    )
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act + Assert
+    with pytest.raises(InvalidInput, match="isn't in this event"):
+        expenses.add_expense(
+            session,
+            party["alex"],
+            party["event"],
+            amount="500",
+            description="Taxi",
+            split_among=[party["dana"]],
+        )
+
+
+def test_editing_cannot_add_a_removed_guest_to_an_expense(session: Session, party: Party) -> None:
+    """R1: ...nor through update_expense on your own expense."""
+    # Arrange - Alex's taxi was only his; then Dana is removed
+    expense_id = expenses.add_expense(
+        session,
+        party["alex"],
+        party["event"],
+        amount="500",
+        description="Taxi",
+        split_among=[party["alex"]],
+    ).expense.id
+    # Dana shared a dinner, so she's still in the books after removal
+    expenses.add_expense(
+        session, party["george"], party["event"], amount="300", description="Dinner"
+    )
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act + Assert
+    with pytest.raises(InvalidInput, match="isn't in this event"):
+        expenses.update_expense(session, party["alex"], expense_id, split_among=[party["dana"]])
+
+
+def test_naming_a_removed_guest_who_already_shares_is_allowed(
+    session: Session, party: Party
+) -> None:
+    """The host can re-state an only-list that includes someone already sharing it."""
+    # Arrange
+    expense_id = expenses.add_expense(
+        session,
+        party["george"],
+        party["event"],
+        amount="100",
+        description="Tickets",
+        split_among=[party["dana"], party["alex"]],
+    ).expense.id
+    remove_guest(session, party["george"], party["event"], party["dana"])
+
+    # Act - Alex's ticket was refunded: only Dana's stays
+    view = expenses.update_expense(
+        session, party["george"], expense_id, split_among=[party["dana"]]
+    )
+
+    # Assert
+    assert shares(view) == {"Dana": 10000}
+
+
+def test_expense_deleted_meanwhile_says_not_found(session: Session, party: Party) -> None:
+    """R3: if someone deletes it between loading and locking (Postgres), the caller gets
+    the normal 'not found' message, not a generic error."""
+    # Arrange - load it, then delete it behind the session's back
+    expense = expenses.add_expense(
+        session, party["george"], party["event"], amount="9", description="x"
+    ).expense
+    connection = session.connection()
+    for table in ("expenseshare", "expensesplit"):
+        connection.exec_driver_sql(f"DELETE FROM {table} WHERE expense_id = ?", (expense.id,))
+    connection.exec_driver_sql("DELETE FROM expense WHERE id = ?", (expense.id,))
+
+    # Act + Assert
+    with pytest.raises(NotFound, match="not found"):
+        expenses._lock(session, expense)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_item_deleted_meanwhile_says_not_found(session: Session, party: Party) -> None:
+    # Arrange
+    item = items.add_item(session, party["george"], party["event"], name="Cake").view.item
+    session.connection().exec_driver_sql("DELETE FROM item WHERE id = ?", (item.id,))
+
+    # Act + Assert
+    with pytest.raises(NotFound, match="not found"):
+        items._lock(session, item)  # pyright: ignore[reportPrivateUsage]

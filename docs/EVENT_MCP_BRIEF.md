@@ -168,8 +168,10 @@ delete an expense; the sender, the receiver (a payment that never arrived) or th
 Removing a guest keeps their money in the books: their expenses, shares and payments still count, settle_up shows
 them by name, and others can record paying them back or receiving their cash ("Dana paid me", from_user). When an
 expense is re-decided (labels / lists edited), removed guests who shared it keep their place - money never moves
-silently - but the host can always fix it by hand: split_among names exactly who shares it, exclude drops someone
-(both accept removed guests still in the books). Every member sees every expense and payment.
+silently - but the host can always fix it by hand: split_among names exactly who shares it, exclude drops someone.
+Removed guests can only LOSE shares, never gain new ones (they can't see or dispute charges): new expenses accept
+current members only; an edit may exclude a removed guest, or keep one who already shares that expense.
+Every member sees every expense and payment.
 (Superseded 2026-12-01 choices: live shares; removed guest's money deleted - both gave wrong totals, see review.)
 
 Items (decided 2026-11-30, after the M2 review):

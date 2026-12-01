@@ -244,18 +244,17 @@ def _view_one(session: Session, expense: Expense) -> ExpenseView:
 # --- validation ------------------------------------------------------------------------
 
 
-def _known(session: Session, event_id: str, user_id: str) -> bool:
-    """A member, or someone removed who's still in the event's books."""
-    if get_membership(session, event_id, user_id) is not None:
-        return True
-    return user_id in in_books(session, event_id)
+def _members(session: Session, event_id: str) -> set[str]:
+    return set(
+        session.exec(select(Membership.user_id).where(Membership.event_id == event_id)).all()
+    )
 
 
-def _member_ids(session: Session, event_id: str, user_ids: list[str], field: str) -> list[str]:
-    """Every id must be in the event (or its books); returns them de-duplicated, sorted."""
+def _checked_ids(user_ids: list[str], allowed: set[str], field: str) -> list[str]:
+    """Every id must be in `allowed`; returns them de-duplicated, sorted."""
     unique = sorted(set(user_ids))
     for user_id in unique:
-        if not _known(session, event_id, user_id):
+        if user_id not in allowed:
             raise InvalidInput(
                 f"{field}: '{user_id}' isn't in this event. Use list_guests for ids."
             )
@@ -263,16 +262,29 @@ def _member_ids(session: Session, event_id: str, user_ids: list[str], field: str
 
 
 def _set_rules(
-    session: Session, expense: Expense, split_among: list[str] | None, exclude: list[str] | None
+    session: Session,
+    expense: Expense,
+    split_among: list[str] | None,
+    exclude: list[str] | None,
+    *,
+    is_new: bool,
 ) -> None:
-    """Replace the only/except lists that were passed (None = keep, [] = clear)."""
+    """Replace the only/except lists that were passed (None = keep, [] = clear).
+
+    Removed guests may only LOSE shares, never gain one (review 2026-12-02 - they can't
+    see or dispute new charges): exclude may name any removed guest still in the books
+    (when editing); split_among may name a removed guest only if they already share
+    this expense. A new expense accepts current members only."""
     current = session.exec(select(ExpenseSplit).where(ExpenseSplit.expense_id == expense.id)).all()
     only = [r.user_id for r in current if r.shares]
     never = [r.user_id for r in current if not r.shares]
+    members = _members(session, expense.event_id)
+    already_sharing = set() if is_new else set(_sharers_now(session, expense))
     if split_among is not None:
-        only = _member_ids(session, expense.event_id, split_among, "split_among")
+        only = _checked_ids(split_among, members | already_sharing, "split_among")
     if exclude is not None:
-        never = _member_ids(session, expense.event_id, exclude, "exclude")
+        removed_in_books = set() if is_new else in_books(session, expense.event_id)
+        never = _checked_ids(exclude, members | removed_in_books, "exclude")
     if only and never:
         raise InvalidInput(
             "Use either split_among (only these people) or exclude (everyone except these), "
@@ -306,9 +318,11 @@ def _get_expense(session: Session, actor_id: str, expense_id: str) -> tuple[Expe
 def _lock(session: Session, expense: Expense) -> None:
     """Take the expense's row lock (UPDATE), then reload it: a second edit of the same
     expense waits here and then works on fresh rows."""
-    session.connection().execute(
+    result = session.connection().execute(
         update(Expense).where(col(Expense.id) == expense.id).values(updated_at=utcnow())
     )
+    if result.rowcount == 0:  # deleted by someone else since we loaded it
+        raise NotFound(EXPENSE_NOT_FOUND.format(expense.id))
     session.refresh(expense)
 
 
@@ -361,7 +375,7 @@ def add_expense(
     )
     session.add(expense)
     session.flush()
-    _set_rules(session, expense, split_among, exclude)
+    _set_rules(session, expense, split_among, exclude, is_new=True)
     _decide_shares(session, expense)
     return _view_one(session, expense)
 
@@ -403,7 +417,7 @@ def update_expense(
     session.flush()
 
     if contains is not None or split_among is not None or exclude is not None:
-        _set_rules(session, expense, split_among, exclude)
+        _set_rules(session, expense, split_among, exclude, is_new=False)
         _decide_shares(session, expense)  # re-decide who, among current members
     elif amount is not None:
         same_people = session.exec(
@@ -478,12 +492,12 @@ def record_payment(
     event, _ = require_member(session, event_id, actor_id)
     if (to_user is None) == (from_user is None):
         raise InvalidInput(
-            "Pass to_user (money you sent) or from_user (money you received), not both."
+            "Pass exactly one of to_user (money you sent) or from_user (money you received)."
         )
     other = to_user if to_user is not None else from_user
     if other == actor_id:
         raise InvalidInput("You can't pay yourself. Name someone else in the event.")
-    if other is None or not _known(session, event_id, other):
+    if other is None or other not in _members(session, event_id) | in_books(session, event_id):
         raise InvalidInput(f"'{other}' isn't in this event. Use list_guests for user ids.")
     sender, receiver = (actor_id, other) if to_user is not None else (other, actor_id)
     payment = Payment(
