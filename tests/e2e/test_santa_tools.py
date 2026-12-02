@@ -234,6 +234,8 @@ READS: dict[str, dict[str, Any]] = {  # tool -> extra arguments (event_id added 
     "list_guests": {},
     "shopping_list": {},
     "santa_status": {},
+    "list_expenses": {},
+    "settle_up": {},
 }
 REFUSED: dict[str, dict[str, Any]] = {  # changes that must fail - their errors count too
     "santa_draw": {},

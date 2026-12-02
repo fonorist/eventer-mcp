@@ -17,7 +17,7 @@ from sqlmodel import Session, col, select
 from eventer_mcp import labels
 from eventer_mcp.algorithms.split import split_by_weights
 from eventer_mcp.errors import InvalidInput
-from eventer_mcp.models import Claim, Item, User
+from eventer_mcp.models import Claim, Expense, Item, User
 from eventer_mcp.services._perms import require_member
 from eventer_mcp.services.items import ItemStatus, derive_status
 
@@ -44,6 +44,9 @@ class ShoppingLine:
     est_cost_minor: int | None  # estimate for this line's units; None = unknown
     bringers: list[Bringer]  # category view: who brings the item
     contains: labels.Labels
+    # Actually paid, from expenses linked to the item: by this person (their line) or by
+    # anyone (whole-item line). None = nothing recorded.
+    paid_minor: int | None = None
 
 
 @dataclass
@@ -77,6 +80,7 @@ class ShoppingList:
 class _ItemClaims:
     item: Item
     bringers: list[Bringer]  # in claim order
+    paid: dict[str, int] = field(default_factory=dict)  # user id -> paid via linked expenses
 
     @property
     def claimed(self) -> int:
@@ -104,11 +108,25 @@ class _ItemClaims:
         # Comprehension so the type is list[int | None], matching the None case above.
         return [share for share in split_by_weights(est, parts)]
 
-    def line(self, quantity: int, cost: int | None, bringers: list[Bringer]) -> ShoppingLine:
+    def line(
+        self, quantity: int, cost: int | None, bringers: list[Bringer], paid: int | None = None
+    ) -> ShoppingLine:
         item = self.item
         return ShoppingLine(
-            item.id, item.name, quantity, item.unit, self.status, cost, bringers, self.contains
+            item.id,
+            item.name,
+            quantity,
+            item.unit,
+            self.status,
+            cost,
+            bringers,
+            self.contains,
+            paid,
         )
+
+    @property
+    def paid_total(self) -> int | None:
+        return sum(self.paid.values()) if self.paid else None
 
 
 def _load(session: Session, event_id: str) -> list[_ItemClaims]:
@@ -125,7 +143,14 @@ def _load(session: Session, event_id: str) -> list[_ItemClaims]:
     ).all()
     for claim, user in rows:
         bringers[claim.item_id].append(Bringer(user.id, user.display_name, claim.quantity))
-    return [_ItemClaims(item, bringers[item.id]) for item in items]
+    paid: dict[str, dict[str, int]] = defaultdict(dict)
+    for expense in session.exec(
+        select(Expense).where(Expense.event_id == event_id, col(Expense.item_id).is_not(None))
+    ):
+        per_user = paid[expense.item_id or ""]
+        per_user[expense.paid_by] = per_user.get(expense.paid_by, 0) + expense.amount_minor
+
+    return [_ItemClaims(item, bringers[item.id], paid[item.id]) for item in items]
 
 
 def shopping_list(
@@ -182,10 +207,18 @@ def _by_assignee(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGro
                         kind="person", label=bringer.display_name, user_id=bringer.user_id
                     ),
                 )
-                group.lines.append(ic.line(bringer.quantity, cost, []))
+                group.lines.append(
+                    ic.line(bringer.quantity, cost, [], ic.paid.get(bringer.user_id))
+                )
         if ic.remaining:
-            unclaimed.lines.append(ic.line(ic.remaining, costs[-1], []))
+            # Paid by someone who didn't claim it (bought the rest anyway) shows here.
+            # (For a fully claimed item, such money only shows in the category view's
+            # item total - rare, and that view always has the full picture.)
+            claimers = {b.user_id for b in ic.bringers}
+            others = sum(a for u, a in ic.paid.items() if u not in claimers)
+            unclaimed.lines.append(ic.line(ic.remaining, costs[-1], [], others or None))
     groups = sorted(people.values(), key=lambda g: (g.label.casefold(), g.user_id or ""))
+
     return groups + ([unclaimed] if unclaimed.lines else [])
 
 
@@ -197,10 +230,15 @@ def _by_category(loaded: list[_ItemClaims], only_open: bool) -> list[ShoppingGro
         if only_open:
             # Same meaning as the assignee view: only the unclaimed units and their cost.
             parts = [b.quantity for b in ic.bringers] + [ic.remaining]
-            group.lines.append(ic.line(ic.remaining, ic.costs(parts)[-1], ic.bringers))
+            group.lines.append(
+                ic.line(ic.remaining, ic.costs(parts)[-1], ic.bringers, ic.paid_total)
+            )
         else:
-            group.lines.append(ic.line(ic.item.quantity, ic.item.est_cost_minor, ic.bringers))
+            group.lines.append(
+                ic.line(ic.item.quantity, ic.item.est_cost_minor, ic.bringers, ic.paid_total)
+            )
     order = sorted((c for c in categories if c != NO_CATEGORY), key=str.casefold)
+
     return [categories[c] for c in order] + (
         [categories[NO_CATEGORY]] if NO_CATEGORY in categories else []
     )

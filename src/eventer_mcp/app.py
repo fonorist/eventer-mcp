@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 
 from eventer_mcp import __version__
 from eventer_mcp.tools import events as event_tools
+from eventer_mcp.tools import expenses as expense_tools
 from eventer_mcp.tools import items as item_tools
 from eventer_mcp.tools import santa as santa_tools
 
@@ -46,3 +47,4 @@ event_tools.register(mcp)
 # Item and shopping-list tools (src/eventer_mcp/tools/items.py).
 item_tools.register(mcp)
 santa_tools.register(mcp)
+expense_tools.register(mcp)

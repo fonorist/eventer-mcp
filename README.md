@@ -1,7 +1,7 @@
 # eventer-mcp
 
 A **multi-user MCP server for planning group events** — guests, invites, who brings what, a shopping
-list with cost estimates, a private Secret Santa, and (coming next) fair shared expenses.
+list with cost estimates, a private Secret Santa, and fair shared expenses with settle-up.
 Use it from Claude Desktop / Claude Code, or as the tool layer of an AI event agent.
 
 > Work in progress — see [`docs/PLAN.md`](docs/PLAN.md). Full write-up, demo GIF and install via
@@ -14,9 +14,10 @@ Use it from Claude Desktop / Claude Code, or as the tool layer of an AI event ag
 | Events & invites | `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event` |
 | Guests | `list_guests`, `update_my_membership`, `remove_guest` |
 | Items & shopping | `add_item`, `update_item`, `claim_item` (sets your total; 0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list` |
+| Expenses & settle-up | `add_expense` (fair split by labels), `update_expense`, `delete_expense`, `list_expenses`, `record_payment`, `delete_payment`, `settle_up` |
 | Secret Santa (optional) | `santa_setup`, `santa_status`, `set_santa_participation`, `set_santa_wishlist`, `santa_draw`, `santa_reset`, `my_santa_target` |
 
-Coming: expenses & settle-up with fair splitting (M4), hosted HTTP + Postgres (M6).
+Coming: resources + prompt (M5), hosted HTTP + Postgres (M6).
 
 ## Design highlights
 
@@ -30,8 +31,9 @@ Coming: expenses & settle-up with fair splitting (M4), hosted HTTP + Postgres (M
   (lock, refresh, then check) — proven with a two-thread test that fails against the naive code.
 - **Exact money.** Integer agorot, strict parsing (`"12,50"` is refused, never guessed), and one
   largest-remainder split algorithm so shares always add up to the last agora.
-- **Fair splitting, prepared.** Items say what they contain (`alcohol`, `meat`, ...) and people say what
-  they don't consume, so vegetarians won't pay for the meat and non-drinkers won't pay for the wine.
+- **Fair splitting.** Expenses say what they contain (`alcohol`, `meat`, ...) and people say what they don't
+  consume, so vegetarians don't pay for the meat and non-drinkers don't pay for the wine. Settle-up turns
+  everything into a short list of transfers (greedy: never more than people − 1), property-tested.
 - **Layered:** thin MCP tools → services (rules + permissions) → pure algorithms → SQLModel.
 
 ## Try it locally (development)

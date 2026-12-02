@@ -35,6 +35,7 @@ from eventer_mcp.models import (
     UNIT_MAX,
     Claim,
     Event,
+    Expense,
     Item,
     Membership,
     Role,
@@ -99,6 +100,7 @@ def _check_quantity(quantity: int, *, allow_zero: bool = False) -> int:
     low = 0 if allow_zero else 1
     if not low <= quantity <= MAX_QUANTITY:
         raise InvalidInput(f"Quantity must be between {low} and {MAX_QUANTITY}.")
+
     return quantity
 
 
@@ -117,9 +119,11 @@ def _get_item(session: Session, actor_id: str, item_id: str) -> tuple[Item, Memb
 
 def _lock(session: Session, item: Item) -> None:
     """Lock the item (see module docstring), then reload it: never act on a stale copy."""
-    session.connection().execute(
+    result = session.connection().execute(
         update(Item).where(col(Item.id) == item.id).values(updated_at=utcnow())
     )
+    if result.rowcount == 0:  # deleted by someone else since we loaded it (Postgres)
+        raise NotFound(f"Item '{item.id}' not found. Use the shopping list to see item ids.")
     session.refresh(item)
 
 
@@ -128,6 +132,7 @@ def claimed_total(session: Session, item_id: str) -> int:
     total = session.exec(
         select(func.coalesce(func.sum(Claim.quantity), 0)).where(Claim.item_id == item_id)
     ).one()
+
     return int(total)
 
 
@@ -148,6 +153,7 @@ def item_view(session: Session, item: Item) -> ItemView:
     if event is None:  # pragma: no cover - impossible: the foreign key guarantees it
         raise LookupError(f"Event {item.event_id} of item {item.id} is missing")
     status = derive_status(item.quantity, claimed, item.done_at)
+
     return ItemView(
         item=item,
         claims=claims,
@@ -376,6 +382,11 @@ def delete_item(session: Session, actor_id: str, item_id: str) -> str:
     name = item.name
     for claim in session.exec(select(Claim).where(Claim.item_id == item.id)).all():
         session.delete(claim)
+    # Money paid for it stays (it was really spent); the expenses just lose the link.
+    # Through the ORM (not raw SQL), so loaded objects never keep a stale item_id.
+    for expense in session.exec(select(Expense).where(Expense.item_id == item.id)).all():
+        expense.item_id = None
+        session.add(expense)
     session.delete(item)
     session.flush()
     return name

@@ -86,8 +86,11 @@ Rules:
 - **RemovedGuest**: event_id, user_id, removed_at (join_event refuses removed guests; removal is final in v1)
 - **Item**: id, event_id, name, quantity, unit, category, est_cost_minor, contains (labels), created_by, created_at, updated_at, done_at (status is derived from claims + done_at)
 - **Claim**: item_id, user_id, quantity
-- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at
-- **ExpenseShare**: expense_id, user_id, share_minor (sum == amount; distribute remainder deterministically)
+- **Expense**: id, event_id, paid_by, amount_minor, description, item_id (optional link), contains (labels), created_at, updated_at
+- **ExpenseSplit**: expense_id, user_id, shares (true = "only these people", false = "everyone except these") - the
+  choice, kept so edits can re-apply it
+- **ExpenseShare**: expense_id, user_id, amount_minor - FIXED when the expense is added/edited; sums to the amount
+  exactly (leftover agorot in user-id order)
 - **Payment**: id, event_id, from_user, to_user, amount_minor, created_at
 - **SantaConfig**: event_id, budget_minor, drawn_at (set = drawn), updated_at (the Santa lock)
 - **SantaExclusion**: event_id, user_a, user_b (symmetric)
@@ -135,11 +138,11 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `set_santa_wishlist(event_id, wishlist)` | member | optional; '' removes it; only your Santa sees it |
 | | `set_santa_participation(event_id, take_part)` | member | opt out / back in; after the draw: opting out = fresh circle for everyone left, opting back in counts from the next draw |
 | | `santa_status(event_id)` | member | drawn yes/no, count in the round, count waiting for the next draw, small-group warning — never pairs |
-| Expenses | `add_expense(event_id, amount, description, split_among?, exclude?)` | member | payer = caller; default split = all members |
-| | `list_expenses(event_id)` | member | |
-| | `balances(event_id)` | member | net per person (expenses − shares ± payments) |
-| | `settle_up(event_id)` | member | minimal list of transfers |
-| | `record_payment(event_id, to_user, amount)` | member | payer = caller |
+| Expenses | `add_expense(event_id, amount, description?, contains?, split_among?, exclude?, item_id?)` | member | payer = caller; default split = members who consume it |
+| | `update_expense(expense_id, …, item_id?)` / `delete_expense(expense_id)` | payer or host | amount only → same people; labels/lists → re-decided; `[]` clears a list; `item_id=''` unlinks |
+| | `list_expenses(event_id)` | member | expenses with their shares, and payments |
+| | `settle_up(event_id)` | member | everyone's balance (paid, share, payments, net; removed guests with money included) + the transfers that settle it (one tool: same calculation) |
+| | `record_payment(event_id, amount, to_user? \| from_user?)` / `delete_payment(payment_id)` | member / sender, receiver or host | money you sent (to_user) or received (from_user, e.g. cash); works with removed guests still in the books |
 
 **Resources:** `event://{event_id}/summary`, `event://{event_id}/shopping-list`
 **Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
@@ -154,7 +157,25 @@ Fair splitting (decided 2026-11-30): consumption labels from a fixed list (`meat
 `dairy`). Items and expenses say what they contain; members say what they don't consume. By default an expense is
 split only among members who consume it (wine without non-drinkers, meat without vegetarians). Explicit
 `split_among` / `exclude` override. The model translates plain language into labels; the server applies the rule.
-`mark_item_done(item_id, paid=…)` records the actual price as an expense linked to the item.
+Each person records what THEY paid for an item with `add_expense(item_id=…)` (labels from the item); the shopping
+list shows "estimated ₪120, paid ₪95".
+
+Expenses (decided 2026-12-01, revised 2026-12-02 after review - like Splitwise): shares are FIXED when an expense is
+added, among the current members who qualify, and stored. So someone joining later doesn't share earlier costs (an
+edit of the labels / lists can re-decide to include them), and changing what you consume later can't dodge an old
+share. Fixing only the amount keeps the same people. Nobody qualifying = refused. The payer or the host can edit or
+delete an expense; the sender, the receiver (a payment that never arrived) or the host can delete a payment.
+Removing a guest keeps their money in the books: their expenses, shares and payments still count, settle_up shows
+them by name, and others can record paying them back or receiving their cash ("Dana paid me", from_user). When an
+expense is re-decided (labels / lists edited), removed guests who shared it keep their place - money never moves
+silently - but the host can always fix it by hand: split_among names exactly who shares it, exclude drops someone.
+Removed guests can only LOSE shares, never gain new ones (they can't see or dispute charges): new expenses accept
+current members only; an edit may exclude a removed guest, or keep one who already shares that expense.
+A removed guest's balance never gets worse unless the host changes it: their share is capped at what it was
+(the rest goes to current members), members can only pay them back what they're still owed (checked under a
+lock), and only the host can delete a payment they sent.
+Every member sees every expense and payment.
+(Superseded 2026-12-01 choices: live shares; removed guest's money deleted - both gave wrong totals, see review.)
 
 Items (decided 2026-11-30, after the M2 review):
 - `claim_item(quantity=N)` SETS the caller's total (safe to retry; smaller = reduce; 0 = drop).
