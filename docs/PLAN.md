@@ -97,15 +97,18 @@ eventer-mcp/
 ├─ server.json  Dockerfile  (M6–M7)
 ├─ .github/workflows/ci.yml ✅
 ├─ src/eventer_mcp/
-│  ├─ app.py ✅            builds MCPServer, registers tools (resources/prompts in M5)
+│  ├─ app.py ✅            builds MCPServer, registers tools, resources and the prompt
 │  ├─ cli.py ✅            run --transport stdio|http, user create
 │  ├─ runtime.py ✅        settings + transport + engine, built by cli.py before serving
 │  ├─ config.py ✅  db.py ✅  models.py ✅  schemas.py ✅  errors.py ✅
 │  ├─ ids.py ✅  money.py ✅  tokens.py ✅  identity.py ✅  labels.py ✅
-│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py ✅  expenses.py  resources.py  prompts.py
+│  ├─ tools/      _run.py ✅  _hints.py ✅  _markdown.py ✅ (resource pages)  events.py ✅  items.py ✅
+│  │              santa.py ✅  expenses.py ✅  resources.py ✅ (+ prompt)
 │  ├─ services/   _perms.py ✅  _validate.py ✅  users.py ✅  events.py ✅  invites.py ✅  guests.py ✅
-│  │              items.py ✅  shopping.py ✅  santa.py ✅  expenses.py
-│  └─ algorithms/ split.py ✅  santa.py ✅  settle.py
+│  │              items.py ✅  shopping.py ✅  santa.py ✅  expenses.py ✅  balances.py ✅
+│  │              overview.py ✅ (the event at a glance: get_event + summary resource)
+│  └─ algorithms/ split.py ✅  santa.py ✅  settle.py ✅
+├─ scripts/check_server.py ✅   talk to the REAL server as a real user (passes EVENTER_TOKEN on; report() tested)
 └─ tests/
    ├─ conftest.py ✅        safety net (in-memory DB), engine/session fixtures
    ├─ unit/ ✅  algorithms/ ✅  services/ ✅ (helpers.py, shared fixtures)  e2e/ ✅ (harness.py: real tokens)
@@ -146,7 +149,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **0.2 Scaffold.** `uv init --package eventer-mcp` (src layout); add deps above; ruff/pyright/pytest config in `pyproject.toml`; `.gitignore` (incl. `.env`, `*.db`); `.env.example`; LICENSE; copy `CLAUDE.md` + `docs/PLAN.md` + `docs/EVENT_MCP_BRIEF.md`. ✅ `uv run pytest` runs one dummy test.
 - [x] **0.3 Hello server.** `app.py` with `MCPServer("eventer")` + a `ping` tool; `cli.py` with `run --transport stdio`. ✅ `ping` works in MCP Inspector.
 - [x] **0.4 First e2e test.** `tests/e2e/test_ping.py` using the in-memory `Client` (see Testing docs). ✅ passes.
-- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package — stricter than services/algorithms only). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
+- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package; since M5 also a separate ≥ 80% check on services + algorithms). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
 - [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
 ### M1 — Events, identity, invites (3 sessions, → Nov 28) ✅ done Nov 30 (PR #1 merged)
@@ -170,35 +173,35 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
     - Run scenarios 1–2 for real; fix tool descriptions/messages Claude misreads.
     - ✅ scenarios 1–2 work; PR `m1-events` → `main` green on Ubuntu + Windows; merged = **M1 done**.
 
-### M2 — Items & shopping list (2 sessions, → Dec 1) — in progress (code done, review fixes done; Claude Desktop check + merge left)
+### M2 — Items & shopping list (2 sessions, → Dec 1) ✅ done (PR #2 merged; Claude Desktop check passed in 5.3 on 2026-12-06)
 
 - [x] **2.1 Item services.** Models `Item`, `Claim`; `add_item` (warn on same name), `claim_item` (partial, no over-claim), `unclaim_item` (later folded into `claim_item(0)`), `mark_item_done`, `delete_item`. ✅ tests incl. permissions.
 - [x] **2.2 Shopping list.** Group by assignee or category, `only_open`, estimated totals. ✅ tests.
-- [ ] **2.3 Labels, update_item, tools + e2e.** (code + review fixes done; ✅ Claude Desktop check still open)
+- [x] **2.3 Labels, update_item, tools + e2e.** ✅ Claude Desktop check (scenarios 3–4) passed in 5.3, 2026-12-06.
   - Consumption labels (fixed list: `meat`, `fish`, `pork`, `alcohol`, `dairy`): `Item.contains` (set by whoever adds/updates the item; the model suggests them, e.g. wine → alcohol) and `Membership.excludes` (set via `join_event` / `update_my_membership`; e.g. vegetarian → meat, fish, pork). Free-text `dietary` stays for details. Unknown labels refused with the list.
   - `update_item` (creator or host): name, quantity (not below what's claimed), unit, category, estimate, labels.
   - `tools/items.py`: `add_item`, `update_item`, `claim_item` (0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list`. Lines show labels.
   - ✅ scenarios 3–4 in Claude Desktop; labels round-trip in e2e tests.
 
-### M3 — Secret Santa (3 sessions, → Dec 4) — code done, Claude Desktop ✅; PR `m3-santa` + review + merge left
+### M3 — Secret Santa (3 sessions, → Dec 4) ✅ done (PR #3 merged)
 
 - [x] **3.1 Draw algorithm.** `algorithms/santa.py` (pure, seedable): `draw_circle(participants, exclusions, rng)` → ONE circle, no self, no excluded pair (symmetric), `NoValidAssignment` on impossible input (fast checks + step budget over 5 fresh random starts, never hangs; a loop, not recursion, so 1500 people are fine). ✅ unit + hypothesis: one cycle covering everyone, no self, no exclusions, same seed → same result. *(The repair functions `remove_from_circle`/`insert_into_circle` were removed after the review — see 3.2.)*
 - [x] **3.2 Santa services.** Models (only opt-outs + wishlists stored; taking part = members − opt-outs); `santa_setup` (budget `''` removes it), `set_taking_part`, `set_wishlist`, `santa_draw`, `santa_reset(confirm)`, `santa_status`, `my_santa_target`. After the draw: leaving = fresh circle for everyone taking part (or draw cleared); joining / opting back in = in from the next draw (a fresh circle includes them); status counts who's waiting; small groups flagged `easy_to_guess` and the host warned. Every change takes the Santa lock. ✅ tests incl. draw twice refused + two-thread "draw twice at once" test (fails without the lock).
 - [x] **3.3 Privacy tests.** After a draw, call **every** read tool/service as each user (host included) and assert no other person's pair shows up anywhere, including error messages. ✅ passes. *(Never cut.)* — Method: draw two different circles; everything everyone sees (reads, refused changes, results of changes, the host's draw result) must be identical, and `my_santa_target` names only your own receiver. Service level (`tests/services/test_santa_privacy.py`) + real tools (`tests/e2e/test_santa_tools.py`); a guard test fails if a new read-only tool isn't in the check. 8 planted leaks, all caught. After review: + proof that the circle drawn after someone leaves (opt out or removal) doesn't depend on the old circle — the old small repairs fail it.
 - [x] **3.4 Tools + e2e.** `tools/santa.py` (7 tools); `remove_guest` tells the host if the draw had to be cleared. ✅ scenario 6 in e2e and in Claude Desktop (2026-11-30, 4 users: exclusion respected, host couldn't see Dana's target, second draw refused).
 
-### M4 — Expenses & settle-up (3 sessions, → Dec 8) — code done, 5 review rounds fixed, Claude Desktop ✅; PR + merge left
+### M4 — Expenses & settle-up (3 sessions, → Dec 8) ✅ done (PR #4 merged; scenario 5 re-checked on final code in 5.3 ✅)
 
 - [x] **4.1 Algorithms.** Shares: reuse `algorithms/split.py` (`split_by_weights`, largest remainder — already used by the shopping list; one rounding rule everywhere). `settle.py`: `net_balances(paid, owed, payments)` + `settle(balances)` = greedy largest-debtor ↔ largest-creditor, ties by user id. ✅ tests + hypothesis: shares sum to amount; ≤ n−1 transfers; everyone ends at 0; nobody both pays and receives; same plan whatever the input order; split → net → settle pipeline ends even. Mutation-checked (3 planted bugs caught). *(Never cut.)*
 - [x] **4.2 Expense services.** Models `Expense` (optional `Item` link), `ExpenseSplit` (only/except choice), `ExpenseShare` (FIXED shares, decided 2026-12-02 after review), `Payment`. `add_expense` / `update_expense` (amount only → same people; labels/lists → re-decided; item link/unlink) / `delete_expense` (payer or host), `list_expenses`, `record_payment` (sent: to_user, or received: from_user — e.g. cash from a removed guest) / `delete_payment` (sender, receiver or host). Re-deciding keeps removed guests' shares; the host can override with split_among / exclude. **Fair split:** labels exclude non-consumers; `split_among` (overrides labels) / `exclude`; nobody qualifying = refused. Item link: each person records what THEY paid. Shopping list shows `paid` (also on unclaimed lines + open-only view). Removed guests stay in the books. Currency rule counts expenses + payments. Edits take the expense's row lock (`expenses._lock`; race test on Postgres in M6). Removed guests can only lose shares, never gain new ones. ✅ tests incl. label exclusions, "nobody left", the review's removal/dodging scenarios; planted bugs caught.
 - [x] **4.3 Balances & settle-up services.** `services/balances.settle_up`: everyone's paid / share / sent / received / net from stored shares (removed guests with money included, `in_event=False`) + transfers from `algorithms/settle.py`; `net_of` for remove_guest's summary. ✅ tests incl. payments reducing debts, overpaying reverses the debt, late joiner owes nothing for earlier costs, nets always sum to 0.
-- [x] **4.4 Tools + e2e.** `tools/expenses.py`: `add_expense`, `update_expense`, `delete_expense`, `list_expenses`, `record_payment` (sent or received), `delete_payment`, `settle_up` (balances + transfers in one tool). ✅ scenario 5 in Claude Desktop (2026-12-02: meat except Dana, wine auto-labelled alcohol, plan = Alex pays George ₪125) and in e2e; Santa privacy guard covers the new read tools.
+- [x] **4.4 Tools + e2e.** `tools/expenses.py`: `add_expense`, `update_expense`, `delete_expense`, `list_expenses`, `record_payment` (sent or received), `delete_payment`, `settle_up` (balances + transfers in one tool). ✅ scenario 5 in Claude Desktop (2026-12-02: meat except Dana, wine auto-labelled alcohol, plan = Alex pays George ₪125) - NOTE: that run used the code from before stored shares (its data has no share rows, so balances read from it today are wrong); the final code is covered by e2e, and 5.3 re-runs scenario 5 in Desktop from a fresh DB; Santa privacy guard covers the new read tools.
 
-### M5 — Make it work well with Claude (2 sessions, → Dec 10)
+### M5 — Make it work well with Claude (2 sessions, → Dec 10) — in review (5.1–5.3 ✅ on `m5-polish`; review round 1 fixed; merge left)
 
-- [ ] **5.1 Resources & prompt.** `event://{event_id}/summary`, `event://{event_id}/shopping-list`, prompt `plan_event`. ✅ visible + working in Inspector. Also from the brief: `get_event` returns item stats (open / claimed / done counts, estimated total) and Santa status (set up / drawn / taking part).
-- [ ] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done.
-- [ ] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms.
+- [x] **5.1 Resources & prompt.** `event://{event_id}/summary` + `event://{event_id}/shopping-list` (Markdown, `tools/resources.py` + `tools/_markdown.py`, errors via `run_resource`; one service call each: `overview.event_summary`, `shopping.shopping_list`), prompt `plan_event(what?, when?)`. `get_event` now returns item counts by status, estimate vs budget, money spent, YOUR balance and Santa status (built by `services/overview.py`; `events.py` stays plain CRUD). Resources are in the Santa privacy check (guard test covers resource templates and fixed resources; a planted leak is caught). ✅ visible + working through the real server over stdio (2026-12-06, `scripts/check_server.py` - the MCP Inspector doesn't pass your shell's EVENTER_TOKEN on; without it in the Inspector's env settings it acts as the local user "Me"; the server now warns at startup, URL password hidden).
+- [x] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done (2026-12-06): all 31 tools scanned as Claude sees them; filled 4 parameter descriptions + ping's title; "when to use / what next" added to list_guests, create_invite, update_my_membership, mark_item_done; 6 error messages now say what to do next and name the tool. Enforced from now on by `tests/e2e/test_tool_quality.py` (tools, resources and the prompt; fails on any gap; mutation-checked); exact hint values pinned in `test_event_tools.py`.
+- [x] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms. ✅ 2026-12-06: all 6 + bonus passed first try, nothing to fix. Settle-up: Maya→George ₪143.33, Alex→George ₪53.33, Dana ₪0. Coverage ~99%. Screenshots: shopping list, settle-up, Dana's Santa reveal (for M7 README).
 
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
@@ -234,7 +237,7 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 
 **Special tests (never cut):** Santa privacy leak test (3.3); settle-up property tests (4.1).
 
-**Automatic gate — CI on every push/PR:** ruff (lint + format) → pyright (types) → pytest → coverage ≥ 80% on `services/` + `algorithms/` (build fails below). From M6 also against Postgres.
+**Automatic gate — CI on every push/PR:** ruff (lint + format) → pyright (types) → pytest → coverage ≥ 80% for the whole `eventer_mcp` package (`fail_under = 80` in pyproject.toml) AND, as a separate CI step, ≥ 80% on `services/` + `algorithms/` alone (a whole-package average could hide weak services). Build fails below either. From M6 also against Postgres.
 
 **Workflow:** one branch + PR per milestone; merge only when CI is green. Before merging, ask Claude Code to review the diff.
 

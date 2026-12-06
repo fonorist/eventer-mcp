@@ -31,3 +31,6 @@ jobs:
         run: uv run pyright                # checks type hints
       - name: Tests + coverage (fails under 80%)
         run: uv run pytest --cov --cov-report=term-missing
+      - name: Coverage of services + algorithms (fails under 80%)
+        # The whole-package average above could hide weak services; check them on their own.
+        run: uv run coverage report --include="*/services/*,*/algorithms/*" --fail-under=80

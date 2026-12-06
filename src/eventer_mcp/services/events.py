@@ -1,5 +1,8 @@
 """Events: create, list, view, update.
 
+Plain create/read/update on purpose. The "event at a glance" (items, money, Santa,
+guests) lives in overview.py, so this core service doesn't depend on the others.
+
 Every function takes `actor_id` = the caller (from identity.py, never from the model).
 Services only flush(); the caller's session_scope commits (one action = one transaction).
 """
@@ -38,8 +41,8 @@ class MyEvent:
 
 
 @dataclass(frozen=True)
-class EventSummary:
-    """What get_event returns. Grows in later milestones (items, Santa, budget used)."""
+class EventDetails:
+    """What get_event returns: the event and the caller's place in it."""
 
     event: Event
     my_role: Role
@@ -85,7 +88,7 @@ def list_my_events(session: Session, actor_id: str) -> list[MyEvent]:
     return [MyEvent(event=event, role=membership.role) for event, membership in rows]
 
 
-def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
+def get_event(session: Session, actor_id: str, event_id: str) -> EventDetails:
     """Event details for members. Non-members get NotFound."""
     event, membership = require_member(session, event_id, actor_id)
     host_name = session.exec(
@@ -96,11 +99,8 @@ def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
     member_count = session.exec(
         select(func.count()).select_from(Membership).where(Membership.event_id == event_id)
     ).one()
-    return EventSummary(
-        event=event,
-        my_role=membership.role,
-        host_name=host_name,
-        member_count=member_count,
+    return EventDetails(
+        event=event, my_role=membership.role, host_name=host_name, member_count=member_count
     )
 
 

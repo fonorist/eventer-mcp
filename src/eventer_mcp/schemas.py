@@ -14,7 +14,8 @@ from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
 from eventer_mcp.services.balances import SettleUp
 from eventer_mcp.services.expenses import ExpenseList, ExpenseView, PaymentView, Split
-from eventer_mcp.services.items import ItemStatus, ItemView
+from eventer_mcp.services.items import ITEM_STATUSES, ItemStatus, ItemView
+from eventer_mcp.services.overview import EventOverview
 from eventer_mcp.services.santa import SantaStatus, SantaTarget
 from eventer_mcp.services.shopping import GroupBy, GroupKind, ShoppingList
 
@@ -57,11 +58,29 @@ class MyEventsResult(BaseModel):
     events: list[EventListItem]
 
 
+class ItemStatsOut(BaseModel):
+    # One field per status in items.ITEM_STATUSES (fixed fields read better for the model
+    # than a dict); tests/unit/test_schemas.py fails if the two ever differ.
+    open: int
+    partly_claimed: int
+    claimed: int
+    done: int
+    est_total: str  # sum of known estimates, e.g. '₪850.00'
+    est_total_minor: int
+    unknown_costs: int  # items without an estimate
+
+
 class EventDetailsResult(BaseModel):
     summary: str
     event: EventOut
     host_name: str
     member_count: int
+    items: ItemStatsOut
+    spent: str  # all expenses so far
+    spent_minor: int
+    my_balance: str  # yours: positive = you're owed, negative = you owe
+    my_balance_minor: int
+    santa: "SantaStatusResult"  # never pairs
 
 
 class InviteResult(BaseModel):
@@ -561,3 +580,62 @@ def removed_guest_money(name: str, net_minor: int, currency: str) -> str:
     if net_minor < 0:
         return f"{name} still owes {amount}; it stays in settle_up."
     return f"{name} is still owed {amount}; it stays in settle_up."
+
+
+def balance_words(net_minor: int, currency: str) -> str:
+    """'you're owed ₪125.00' / 'you owe ₪40.00' / 'you're even'."""
+    if net_minor > 0:
+        return f"you're owed {format_amount(net_minor, currency)}"
+    if net_minor < 0:
+        return f"you owe {format_amount(-net_minor, currency)}"
+    return "you're even"
+
+
+def status_words(status: ItemStatus) -> str:
+    """'partly_claimed' -> 'partly claimed' (one wording for every reply and page)."""
+    return status.replace("_", " ")
+
+
+def status_counts(counts: dict[ItemStatus, int]) -> str:
+    """'1 open, 1 partly claimed, 0 claimed, 0 done' - in ITEM_STATUSES order."""
+    return ", ".join(f"{counts[s]} {status_words(s)}" for s in ITEM_STATUSES)
+
+
+def event_details_result(overview: EventOverview) -> EventDetailsResult:
+    details, cur = overview.details, overview.details.event.currency
+    out = event_out(details.event, details.my_role)
+    stats = overview.items
+    counts = stats.by_status
+    parts = [
+        f"'{out.title}' on {out.date}, hosted by {details.host_name}, "
+        f"{details.member_count} people in."
+    ]
+    if any(counts.values()):
+        estimate = format_amount(stats.est_total_minor, cur)
+        budget = f" of {out.budget} budget" if out.budget else ""
+        parts.append(f"Items: {status_counts(counts)}; estimated {estimate}{budget}.")
+    if overview.spent_minor or overview.my_net_minor:
+        parts.append(
+            f"Spent {format_amount(overview.spent_minor, cur)}; "
+            f"{balance_words(overview.my_net_minor, cur)}."
+        )
+    santa_out = santa_status_result(overview.santa)
+    if overview.santa.set_up:
+        parts.append(santa_out.summary)
+    return EventDetailsResult(
+        summary=" ".join(parts),
+        event=out,
+        host_name=details.host_name,
+        member_count=details.member_count,
+        items=ItemStatsOut(
+            **counts,  # one field per status (test_schemas.py keeps the two in step)
+            est_total=format_amount(stats.est_total_minor, cur),
+            est_total_minor=stats.est_total_minor,
+            unknown_costs=stats.unknown_costs,
+        ),
+        spent=format_amount(overview.spent_minor, cur),
+        spent_minor=overview.spent_minor,
+        my_balance=format_amount(overview.my_net_minor, cur),
+        my_balance_minor=overview.my_net_minor,
+        santa=santa_out,
+    )

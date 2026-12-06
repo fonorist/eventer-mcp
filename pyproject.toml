@@ -34,7 +34,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 
 # pyright = type checker. 'basic' mode catches real mistakes without being too strict.
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 typeCheckingMode = "basic"
 pythonVersion = "3.12"
 venvPath = "."
@@ -43,6 +43,8 @@ venv = ".venv"
 # -ra: summary of skipped/failed tests; --strict-markers: typos in @pytest.mark.* are errors.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repo root on the import path, so tests can import the scripts package (scripts/__init__.py).
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 
 # Coverage measures which lines the tests actually execute. branch=true also checks both sides of each if.

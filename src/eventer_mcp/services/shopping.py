@@ -68,6 +68,7 @@ class ShoppingGroup:
 @dataclass(frozen=True)
 class ShoppingList:
     event_id: str
+    title: str  # the event's title, so a page of the list needs no second service call
     currency: str
     group_by: GroupBy
     groups: list[ShoppingGroup]
@@ -183,6 +184,7 @@ def shopping_list(
     )
     return ShoppingList(
         event_id=event_id,
+        title=event.title,
         currency=event.currency,
         group_by=group_by,
         groups=groups,

@@ -12,6 +12,7 @@ from eventer_mcp import __version__
 from eventer_mcp.tools import events as event_tools
 from eventer_mcp.tools import expenses as expense_tools
 from eventer_mcp.tools import items as item_tools
+from eventer_mcp.tools import resources as resource_tools
 from eventer_mcp.tools import santa as santa_tools
 
 # The server object. Clients see `name` and `version` when they connect.
@@ -36,7 +37,7 @@ mcp = MCPServer(
 # Annotations are hints for the client, not security:
 #   - read_only_hint=True   -> changes nothing, safe to run without asking the user
 #   - open_world_hint=False -> doesn't reach the internet / outside systems
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@mcp.tool(title="Ping", annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def ping() -> str:
     """Check that the eventer server is running. Returns 'pong' and the server version."""
     return f"pong (eventer-mcp {__version__})"
@@ -48,3 +49,4 @@ event_tools.register(mcp)
 item_tools.register(mcp)
 santa_tools.register(mcp)
 expense_tools.register(mcp)
+resource_tools.register(mcp)

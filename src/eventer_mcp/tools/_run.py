@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import MCPServerError, ResourceError, ToolError
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlmodel import Session
 
@@ -41,13 +41,24 @@ def is_race(error: DBAPIError) -> bool:
 
 
 def run_tool[T](action: Callable[[Session, str], T]) -> T:  # [T] = generic (Python 3.12)
+    """Run a TOOL's `action(session, actor_id)`; errors become ToolError (see _run)."""
+    return _run(action, ToolError)
+
+
+def run_resource[T](action: Callable[[Session, str], T]) -> T:
+    """Same as run_tool for a RESOURCE read; errors become ResourceError."""
+    return _run(action, ResourceError)
+
+
+def _run[T](action: Callable[[Session, str], T], error_type: type[MCPServerError]) -> T:
     """Run `action(session, actor_id)` as ONE transaction and return its result.
 
     - The caller's identity comes from the connection (identity.py), never from args.
     - `action` must build its output model inside this call, while the session is open.
-    - DomainError -> ToolError with the same message: the model reads it and can fix the
-      call. A real race -> a retry hint (logged with its traceback). Any other database
-      error propagates: the SDK logs it in full and returns a generic error.
+    - DomainError -> `error_type` (ToolError / ResourceError) with the same message: the
+      model reads it and can fix the call.
+    - A real race -> a retry hint (logged with its traceback). Any other database error
+      propagates: the SDK logs it in full and returns a generic error.
     """
     runtime = get_runtime()
     try:
@@ -57,9 +68,9 @@ def run_tool[T](action: Callable[[Session, str], T]) -> T:  # [T] = generic (Pyt
             )
             return action(session, actor_id)
     except DomainError as error:
-        raise ToolError(str(error)) from error
+        raise error_type(str(error)) from error
     except (IntegrityError, OperationalError) as error:
         if not is_race(error):
             raise
         logger.warning("Retryable database clash", exc_info=error)
-        raise ToolError(RETRY_MESSAGE) from error
+        raise error_type(RETRY_MESSAGE) from error

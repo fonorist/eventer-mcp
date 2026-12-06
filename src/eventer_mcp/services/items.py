@@ -21,7 +21,7 @@ DONE: an item is done when everything needed is bought. Rules:
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from sqlalchemy import update
 from sqlmodel import Session, col, func, select
@@ -49,6 +49,9 @@ from eventer_mcp.services._validate import clean_optional_text, clean_text
 MAX_QUANTITY = 1000
 
 ItemStatus = Literal["open", "partly_claimed", "claimed", "done"]
+# The statuses in list order, taken from the Literal above: add a status there and every
+# count, summary and page follows.
+ITEM_STATUSES: tuple[ItemStatus, ...] = get_args(ItemStatus)
 
 
 def derive_status(quantity: int, claimed: int, done_at: datetime | None) -> ItemStatus:
@@ -114,7 +117,7 @@ def _get_item(session: Session, actor_id: str, item_id: str) -> tuple[Item, Memb
             return item, membership
         except NotFound:
             pass
-    raise NotFound(f"Item '{item_id}' not found. Use the shopping list to see item ids.")
+    raise NotFound(f"Item '{item_id}' not found. Use shopping_list to see item ids.")
 
 
 def _lock(session: Session, item: Item) -> None:
@@ -123,7 +126,7 @@ def _lock(session: Session, item: Item) -> None:
         update(Item).where(col(Item.id) == item.id).values(updated_at=utcnow())
     )
     if result.rowcount == 0:  # deleted by someone else since we loaded it (Postgres)
-        raise NotFound(f"Item '{item.id}' not found. Use the shopping list to see item ids.")
+        raise NotFound(f"Item '{item.id}' not found. Use shopping_list to see item ids.")
     session.refresh(item)
 
 
@@ -134,6 +137,45 @@ def claimed_total(session: Session, item_id: str) -> int:
     ).one()
 
     return int(total)
+
+
+@dataclass(frozen=True)
+class ItemStats:
+    """How an event's shopping list is doing (for the event overview)."""
+
+    by_status: dict[ItemStatus, int]  # every status in ITEM_STATUSES order -> count
+    est_total_minor: int  # sum of known estimates
+    unknown_costs: int  # items without an estimate
+
+
+def item_stats(session: Session, event_id: str) -> ItemStats:
+    """Counts per status and the estimated total, in two queries.
+    No permission check: callers check membership first (overview.get_overview)."""
+    event_items = session.exec(select(Item).where(Item.event_id == event_id)).all()
+    claimed = claimed_totals(session, event_id)
+    counts = dict.fromkeys(ITEM_STATUSES, 0)
+
+    for item in event_items:
+        counts[derive_status(item.quantity, claimed.get(item.id, 0), item.done_at)] += 1
+
+    return ItemStats(
+        by_status=counts,
+        est_total_minor=sum(i.est_cost_minor for i in event_items if i.est_cost_minor is not None),
+        unknown_costs=sum(1 for i in event_items if i.est_cost_minor is None),
+    )
+
+
+def claimed_totals(session: Session, event_id: str) -> dict[str, int]:
+    """Units claimed per item of the event (items nobody claimed are left out).
+    The event-wide version of claimed_total: one query instead of one per item."""
+    rows = session.exec(
+        select(Claim.item_id, func.sum(Claim.quantity))
+        .join(Item, col(Item.id) == col(Claim.item_id))
+        .where(Item.event_id == event_id)
+        .group_by(col(Claim.item_id))
+    ).all()
+
+    return {item_id: int(total) for item_id, total in rows}
 
 
 def _my_claim(session: Session, item_id: str, user_id: str) -> Claim | None:
@@ -284,19 +326,26 @@ def claim_item(
 
     _lock(session, item)  # 1. lock + fresh item ...
     if item.done_at is not None:
-        raise Conflict(f"'{item.name}' is already marked done.")
+        raise Conflict(
+            f"'{item.name}' is already marked done. The host can reopen it with reopen_item."
+        )
     mine = _my_claim(session, item.id, actor_id)
     my_now = mine.quantity if mine else 0
     others = claimed_total(session, item.id) - my_now  # 2. ... then count
     available = item.quantity - others  # the most I can bring in total
-    if quantity is None:
-        if my_now == 0 and available <= 0:
-            raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
-        target = available  # if I already hold everything, this changes nothing (safe retry)
-    else:
-        target = quantity
-        if target > available:
-            raise Conflict(f"Only {available} of '{item.name}' left to claim.")
+    # Others took everything (so I hold nothing). Dropping (0) is still fine; anything
+    # else gets "nothing left", never "Only 0 left... Claim 0 or fewer" (0 means "drop").
+    if available <= 0 and quantity != 0:
+        raise Conflict(
+            f"Nothing left to claim: all of '{item.name}' is already taken. "
+            "shopping_list(only_open=true) shows what's still needed."
+        )
+    # None = everything still free; if I already hold it all, nothing changes (safe retry)
+    target = available if quantity is None else quantity
+    if target > available:
+        raise Conflict(
+            f"Only {available} of '{item.name}' left to claim. Claim {available} or fewer."
+        )
 
     if target == 0:  # 3. write
         if mine is not None:
@@ -352,7 +401,7 @@ def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
     """
     item, membership = _get_item(session, actor_id, item_id)
     if membership.role != Role.HOST:
-        raise Forbidden("Only the host can reopen an item.")
+        raise Forbidden("Only the host can reopen an item. Ask the host.")
     _lock(session, item)
     if item.done_at is not None:
         item.done_at = None

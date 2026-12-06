@@ -200,6 +200,31 @@ def test_fully_claimed_item_says_so(session: Session, party: Party) -> None:
         items.claim_item(session, party["alex"], item_id)
 
 
+def test_claiming_a_number_when_nothing_is_left_says_nothing_left(
+    session: Session, party: Party
+) -> None:
+    """Review M5 #11: not "Only 0 left... Claim 0 or fewer" - claiming 0 means "drop"."""
+    # Arrange
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+
+    # Act + Assert
+    with pytest.raises(Conflict, match=r"Nothing left to claim.*shopping_list\(only_open=true\)"):
+        items.claim_item(session, party["alex"], item_id, 1)
+
+
+def test_claiming_zero_when_nothing_is_left_is_harmless(session: Session, party: Party) -> None:
+    # Arrange - Alex holds nothing; Dana took everything
+    item_id = wine(session, party, quantity=1)
+    items.claim_item(session, party["dana"], item_id)
+
+    # Act
+    outcome = items.claim_item(session, party["alex"], item_id, 0)
+
+    # Assert - nothing changed: Alex brings none, Dana still everything
+    assert (outcome.my_quantity, outcome.had_claim, outcome.view.status) == (0, False, "claimed")
+
+
 @pytest.mark.parametrize("call", ["claim_item", "mark_item_done", "delete_item"])
 def test_non_member_gets_not_found_for_an_item(
     session: Session, party: Party, new_user: NewUser, call: str
@@ -293,7 +318,7 @@ def test_done_item_is_frozen(session: Session, party: Party, quantity: int | Non
     items.mark_item_done(session, party["dana"], item_id)
 
     # Act + Assert
-    with pytest.raises(Conflict, match="already marked done"):
+    with pytest.raises(Conflict, match=r"already marked done\. The host can reopen it"):
         items.claim_item(session, party["dana"], item_id, quantity)
 
 

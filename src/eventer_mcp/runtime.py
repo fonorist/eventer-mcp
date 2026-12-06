@@ -6,14 +6,17 @@ The only lazy path is `uv run mcp dev` (MCP Inspector), which imports app.py wit
 our CLI and always runs over stdio. Tests install their own with `set_runtime(...)`.
 """
 
+import logging
 import threading
 from dataclasses import dataclass
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, make_url
 
 from eventer_mcp.config import Settings, load_settings
 from eventer_mcp.db import init_db, make_engine
 from eventer_mcp.identity import Transport
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -36,7 +39,25 @@ def build_runtime(transport: Transport, settings: Settings | None = None) -> Run
     settings = settings or load_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
+    if transport == "stdio" and settings.token is None:
+        # Say it out loud: a client that doesn't pass EVENTER_TOKEN on (e.g. the MCP
+        # Inspector without it in its env settings) silently gets the local user "Me".
+        # Logged to stderr - stdout belongs to the MCP protocol.
+        logger.warning(
+            "No EVENTER_TOKEN set: acting as the local user 'Me' (database: %s). "
+            "To act as someone else, pass their token in the client's env settings.",
+            safe_url(settings.database_url),
+        )
     return Runtime(settings=settings, transport=transport, engine=engine)
+
+
+def safe_url(database_url: str) -> str:
+    """The database URL fit for a log: any password shown as ***.
+    (A hosted Postgres URL carries one; logs end up in places like Claude Desktop's.)"""
+    url = make_url(database_url)
+    # Only re-render when there IS a password: rendering escapes Windows paths
+    # (C: -> C%3A), which would make the usual SQLite path harder to read.
+    return url.render_as_string(hide_password=True) if url.password else database_url
 
 
 def set_runtime(runtime: Runtime | None) -> None:
