@@ -9,7 +9,8 @@ George writes this code with you and must be able to explain every line in inter
 - `uv run pytest` — tests (`--cov=eventer_mcp` for coverage)
 - `uv run ruff check . && uv run ruff format .` — lint + format
 - `uv run pyright` — types
-- `uv run mcp dev src/eventer_mcp/app.py` — MCP Inspector
+- `uv run mcp dev src/eventer_mcp/app.py` — MCP Inspector (it drops EVENTER_TOKEN, so it acts as the local user "Me")
+- `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
 - `uv run eventer-mcp run --transport stdio|http` — run server
 
 ## SDK version — important

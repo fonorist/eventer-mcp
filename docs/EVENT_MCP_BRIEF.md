@@ -2,7 +2,7 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status (2026-11-30): M0–M2 merged (M2's Claude Desktop check still open); M3 (Secret Santa) done on branch `m3-santa`, Claude Desktop ✅, awaiting PR review + merge.
+> Status (2026-12-06): M0–M4 merged. M5 done on `m5-polish`: resources, prompt, tool review, and the full Claude Desktop run (5.3: all 6 scenarios + bonus passed from a fresh DB). PR + review + merge left; next M6 (hosting).
 > Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---
@@ -252,7 +252,7 @@ Never cut tests for Santa privacy or settle-up.
 - [ ] Hosted HTTP endpoint working for multiple users
 - [ ] README: pitch, demo GIF, install for Claude Desktop/Code, tool table, architecture diagram, design decisions (identity, money, algorithms)
 - [ ] CI green; ≥80% coverage on services + algorithms
-- [ ] All 6 scenarios verified in Claude Desktop
+- [x] All 6 scenarios verified in Claude Desktop (locally, 2026-12-06; re-run against the hosted URL in 6.4)
 - [ ] Project added to LinkedIn Projects + one post
 
 ## 15. How Project 2 will use this
