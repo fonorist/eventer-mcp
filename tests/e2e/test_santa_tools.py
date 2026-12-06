@@ -220,12 +220,21 @@ async def test_removal_that_clears_the_draw_tells_the_host(app: Harness) -> None
 # --- PRIVACY over the real tools (never cut) --------------------------------------------
 
 
+def _without_draw_time(value: Any) -> Any:
+    """drawn_at (WHEN the draw happened) is public and naturally differs between draws -
+    drop it at ANY depth (get_event nests the Santa status)."""
+    if isinstance(value, dict):
+        return {k: _without_draw_time(v) for k, v in value.items() if k != "drawn_at"}
+    if isinstance(value, list):
+        return [_without_draw_time(v) for v in value]
+    return value
+
+
 def _seen(result: CallToolResult) -> Any:
-    """What the person sees: the structured result, or the error text.
-    drawn_at (WHEN the draw happened) is public and naturally differs between draws."""
+    """What the person sees: the structured result (minus drawn_at), or the error text."""
     if result.is_error:
         return ("error", error_text(result))
-    return {k: v for k, v in (result.structured_content or {}).items() if k != "drawn_at"}
+    return _without_draw_time(result.structured_content or {})
 
 
 READS: dict[str, dict[str, Any]] = {  # tool -> extra arguments (event_id added below)
@@ -237,6 +246,7 @@ READS: dict[str, dict[str, Any]] = {  # tool -> extra arguments (event_id added 
     "list_expenses": {},
     "settle_up": {},
 }
+RESOURCES = ["event://{event_id}/summary", "event://{event_id}/shopping-list"]
 REFUSED: dict[str, dict[str, Any]] = {  # changes that must fail - their errors count too
     "santa_draw": {},
     "santa_reset": {"confirm": False},
@@ -249,6 +259,10 @@ async def _record(app: Harness, event_id: str) -> dict[str, Any]:
         for tool, extra in {**READS, **REFUSED}.items():
             args = extra if tool == "list_my_events" else {"event_id": event_id, **extra}
             seen[f"{person}:{tool}"] = _seen(await app.call(tool, person, **args))
+        for template in RESOURCES:  # resources are read paths too
+            seen[f"{person}:{template}"] = await app.read(
+                template.format(event_id=event_id), person
+            )
         seen[f"{person}:shopping_by_category"] = _seen(
             await app.call("shopping_list", person, event_id=event_id, group_by="category")
         )
@@ -310,10 +324,14 @@ async def test_privacy_no_tool_reveals_anyone_elses_pair(app: Harness) -> None:
 
 
 async def test_privacy_check_covers_every_read_tool(app: Harness) -> None:
-    """Guard: a new read-only tool must be added to the privacy check above."""
+    """Guard: a new read-only tool or resource must be added to the privacy check above."""
     # Act
     tools = (await app.client.list_tools()).tools
 
     # Assert
+    templates = (await app.client.list_resource_templates()).resource_templates
+
+    # Assert - every read tool AND every resource is in the check
     read_only = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
     assert read_only - {"ping", "my_santa_target"} == set(READS)
+    assert {t.uri_template for t in templates} == set(RESOURCES)

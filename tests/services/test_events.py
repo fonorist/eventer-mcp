@@ -309,3 +309,40 @@ def test_update_with_nothing_to_change_is_rejected(session: Session, new_user: N
     # Act + Assert
     with pytest.raises(InvalidInput, match="Nothing to update"):
         events.update_event(session, george, event.id)
+
+
+# --- get_event at a glance (M5 task 5.1) --------------------------------------------------
+
+
+def test_get_event_counts_items_and_money(
+    session: Session, new_user: NewUser, add_guest: AddGuest
+) -> None:
+    # Arrange - 4 items in every state; one without an estimate; George paid ₪100
+    from eventer_mcp.services import expenses, items
+
+    george, dana = new_user("George"), new_user("Dana")
+    event = party(session, george)
+    add_guest(event.id, dana)
+    ids = [
+        items.add_item(session, george, event.id, name=n, quantity=2, est_cost=c).view.item.id
+        for n, c in (("A", "10"), ("B", "20"), ("C", "30"), ("D", None))
+    ]
+    items.claim_item(session, dana, ids[1], 1)  # partly claimed
+    items.claim_item(session, dana, ids[2], 2)  # claimed
+    items.mark_item_done(session, george, ids[3])  # done (host closes it)
+    expenses.add_expense(session, george, event.id, amount="100", description="Ice")
+
+    # Act
+    summary = events.get_event(session, dana, event.id)
+
+    # Assert
+    assert summary.items == events.ItemStats(
+        by_status={"open": 1, "partly_claimed": 1, "claimed": 1, "done": 1},
+        est_total_minor=6000,
+        unknown_costs=1,
+    )
+    assert (summary.spent_minor, summary.my_net_minor, summary.santa.set_up) == (
+        10000,
+        -5000,
+        False,
+    )

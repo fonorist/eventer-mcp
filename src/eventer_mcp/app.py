@@ -12,6 +12,7 @@ from eventer_mcp import __version__
 from eventer_mcp.tools import events as event_tools
 from eventer_mcp.tools import expenses as expense_tools
 from eventer_mcp.tools import items as item_tools
+from eventer_mcp.tools import resources as resource_tools
 from eventer_mcp.tools import santa as santa_tools
 
 # The server object. Clients see `name` and `version` when they connect.
@@ -48,3 +49,4 @@ event_tools.register(mcp)
 item_tools.register(mcp)
 santa_tools.register(mcp)
 expense_tools.register(mcp)
+resource_tools.register(mcp)

@@ -46,6 +46,12 @@ class Harness:
         self.act_as(user)
         return await self.client.call_tool(tool, arguments)
 
+    async def read(self, uri: str, user: str, /) -> str:
+        """Read a resource as `user`; returns its text (errors raise, like the SDK does)."""
+        self.act_as(user)
+        result = await self.client.read_resource(uri)
+        return "".join(getattr(c, "text", "") for c in result.contents)
+
     async def ok(self, tool: str, user: str, /, **arguments: Any) -> dict[str, Any]:
         """Call a tool that must succeed; return its structured output."""
         result = await self.call(tool, user, **arguments)

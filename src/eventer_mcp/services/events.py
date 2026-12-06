@@ -4,6 +4,7 @@ Every function takes `actor_id` = the caller (from identity.py, never from the m
 Services only flush(); the caller's session_scope commits (one action = one transaction).
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 
@@ -14,6 +15,7 @@ from eventer_mcp.models import (
     EVENT_NOTES_MAX,
     LOCATION_MAX,
     TITLE_MAX,
+    Claim,
     Event,
     Expense,
     Item,
@@ -24,9 +26,11 @@ from eventer_mcp.models import (
     User,
 )
 from eventer_mcp.money import AmountInput, normalize_currency, parse_amount
+from eventer_mcp.services import balances, santa
 from eventer_mcp.services._perms import require_host, require_member
 from eventer_mcp.services._validate import clean_optional_text, clean_text, parse_date
 from eventer_mcp.services.invites import extend_invites_for_new_date
+from eventer_mcp.services.items import ItemStatus, derive_status
 
 
 @dataclass(frozen=True)
@@ -38,13 +42,26 @@ class MyEvent:
 
 
 @dataclass(frozen=True)
+class ItemStats:
+    """How the shopping list is doing."""
+
+    by_status: dict[ItemStatus, int]  # open / partly_claimed / claimed / done -> count
+    est_total_minor: int  # sum of known estimates
+    unknown_costs: int  # items without an estimate
+
+
+@dataclass(frozen=True)
 class EventSummary:
-    """What get_event returns. Grows in later milestones (items, Santa, budget used)."""
+    """What get_event returns: the event at a glance, as seen by the caller."""
 
     event: Event
     my_role: Role
     host_name: str
     member_count: int
+    items: ItemStats
+    spent_minor: int  # sum of all expenses
+    my_net_minor: int  # the caller's balance: > 0 owed money, < 0 owes
+    santa: santa.SantaStatus  # never pairs
 
 
 def create_event(
@@ -96,11 +113,37 @@ def get_event(session: Session, actor_id: str, event_id: str) -> EventSummary:
     member_count = session.exec(
         select(func.count()).select_from(Membership).where(Membership.event_id == event_id)
     ).one()
+    spent = session.exec(
+        select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.event_id == event_id)
+    ).one()
     return EventSummary(
         event=event,
         my_role=membership.role,
         host_name=host_name,
         member_count=member_count,
+        items=_item_stats(session, event_id),
+        spent_minor=spent,
+        my_net_minor=balances.net_of(session, event_id, actor_id),
+        santa=santa.santa_status(session, actor_id, event_id),
+    )
+
+
+def _item_stats(session: Session, event_id: str) -> ItemStats:
+    """Counts per status and the estimated total, in two queries."""
+    items = session.exec(select(Item).where(Item.event_id == event_id)).all()
+    claimed = dict(
+        session.exec(
+            select(Claim.item_id, func.sum(Claim.quantity))
+            .join(Item, col(Item.id) == col(Claim.item_id))
+            .where(Item.event_id == event_id)
+            .group_by(col(Claim.item_id))
+        ).all()
+    )
+    statuses = Counter(derive_status(i.quantity, claimed.get(i.id, 0), i.done_at) for i in items)
+    return ItemStats(
+        by_status={s: statuses.get(s, 0) for s in ("open", "partly_claimed", "claimed", "done")},
+        est_total_minor=sum(i.est_cost_minor for i in items if i.est_cost_minor is not None),
+        unknown_costs=sum(1 for i in items if i.est_cost_minor is None),
     )
 
 

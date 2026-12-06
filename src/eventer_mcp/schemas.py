@@ -13,6 +13,7 @@ from eventer_mcp import labels
 from eventer_mcp.models import Event, Invite, Role
 from eventer_mcp.money import format_amount
 from eventer_mcp.services.balances import SettleUp
+from eventer_mcp.services.events import EventSummary
 from eventer_mcp.services.expenses import ExpenseList, ExpenseView, PaymentView, Split
 from eventer_mcp.services.items import ItemStatus, ItemView
 from eventer_mcp.services.santa import SantaStatus, SantaTarget
@@ -57,11 +58,27 @@ class MyEventsResult(BaseModel):
     events: list[EventListItem]
 
 
+class ItemStatsOut(BaseModel):
+    open: int
+    partly_claimed: int
+    claimed: int
+    done: int
+    est_total: str  # sum of known estimates, e.g. '₪850.00'
+    est_total_minor: int
+    unknown_costs: int  # items without an estimate
+
+
 class EventDetailsResult(BaseModel):
     summary: str
     event: EventOut
     host_name: str
     member_count: int
+    items: ItemStatsOut
+    spent: str  # all expenses so far
+    spent_minor: int
+    my_balance: str  # yours: positive = you're owed, negative = you owe
+    my_balance_minor: int
+    santa: "SantaStatusResult"  # never pairs
 
 
 class InviteResult(BaseModel):
@@ -561,3 +578,58 @@ def removed_guest_money(name: str, net_minor: int, currency: str) -> str:
     if net_minor < 0:
         return f"{name} still owes {amount}; it stays in settle_up."
     return f"{name} is still owed {amount}; it stays in settle_up."
+
+
+def balance_words(net_minor: int, currency: str) -> str:
+    """'you're owed ₪125.00' / 'you owe ₪40.00' / 'you're even'."""
+    if net_minor > 0:
+        return f"you're owed {format_amount(net_minor, currency)}"
+    if net_minor < 0:
+        return f"you owe {format_amount(-net_minor, currency)}"
+    return "you're even"
+
+
+def event_details_result(details: EventSummary) -> EventDetailsResult:
+    out = event_out(details.event, details.my_role)
+    cur = details.event.currency
+    stats = details.items
+    counts = stats.by_status
+    parts = [
+        f"'{out.title}' on {out.date}, hosted by {details.host_name}, "
+        f"{details.member_count} people in."
+    ]
+    if any(counts.values()):
+        estimate = format_amount(stats.est_total_minor, cur)
+        budget = f" of {out.budget} budget" if out.budget else ""
+        parts.append(
+            f"Items: {counts['open']} open, {counts['partly_claimed']} partly claimed, "
+            f"{counts['claimed']} claimed, {counts['done']} done; estimated {estimate}{budget}."
+        )
+    if details.spent_minor or details.my_net_minor:
+        parts.append(
+            f"Spent {format_amount(details.spent_minor, cur)}; "
+            f"{balance_words(details.my_net_minor, cur)}."
+        )
+    santa_out = santa_status_result(details.santa)
+    if details.santa.set_up:
+        parts.append(santa_out.summary)
+    return EventDetailsResult(
+        summary=" ".join(parts),
+        event=out,
+        host_name=details.host_name,
+        member_count=details.member_count,
+        items=ItemStatsOut(
+            open=counts["open"],
+            partly_claimed=counts["partly_claimed"],
+            claimed=counts["claimed"],
+            done=counts["done"],
+            est_total=format_amount(stats.est_total_minor, cur),
+            est_total_minor=stats.est_total_minor,
+            unknown_costs=stats.unknown_costs,
+        ),
+        spent=format_amount(details.spent_minor, cur),
+        spent_minor=details.spent_minor,
+        my_balance=format_amount(details.my_net_minor, cur),
+        my_balance_minor=details.my_net_minor,
+        santa=santa_out,
+    )

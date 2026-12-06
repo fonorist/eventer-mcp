@@ -117,7 +117,7 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 |---|---|---|---|
 | Events | `create_event(title, date, location?, budget?, currency?, notes?)` | any user | caller becomes host |
 | | `list_my_events()` | user | read-only |
-| | `get_event(event_id)` | member | summary: guests, budget; item stats + Santa status planned in M5 (5.1) |
+| | `get_event(event_id)` | member | details, item counts by status, estimate vs budget, money spent, your balance, Santa status (never pairs) |
 | | `update_event(event_id, …)` | host | `budget=''` removes it; currency only while the event has no amounts |
 | | `create_invite(event_id, max_uses?, expires_in_days?)` | host | returns code |
 | | `join_event(invite_code, dietary?, excludes?)` | any user | no renaming on join (prevents impersonation); refused if removed by the host |
@@ -144,8 +144,8 @@ plus a short human-readable summary. Errors must be actionable for the model ("O
 | | `settle_up(event_id)` | member | everyone's balance (paid, share, payments, net; removed guests with money included) + the transfers that settle it (one tool: same calculation) |
 | | `record_payment(event_id, amount, to_user? \| from_user?)` / `delete_payment(payment_id)` | member / sender, receiver or host | money you sent (to_user) or received (from_user, e.g. cash); works with removed guests still in the books |
 
-**Resources:** `event://{event_id}/summary`, `event://{event_id}/shopping-list`
-**Prompt:** `plan_event` — guides the model through creating an event, inviting guests, building the list, and Santa setup.
+**Resources** (Markdown, members only, same checks as tools): `event://{event_id}/summary` (details, guests and what they don't consume, list progress, money and your balance, Santa status), `event://{event_id}/shopping-list` (grouped by who's buying, estimates + paid)
+**Prompt:** `plan_event(what?, when?)` — guides the model through creating an event, inviting guests, building the list (with labels), Santa setup and money.
 
 Privacy rule to test hard: no tool, resource or error message may leak another person's Santa pair — including the host's.
 

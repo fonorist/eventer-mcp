@@ -98,22 +98,14 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(title="Get event details", annotations=READ_ONLY)
     def get_event(event_id: EventId) -> schemas.EventDetailsResult:
-        """Show one event: date, place, budget, host, how many people are in, and your role."""
-
-        def action(session: Session, actor_id: str) -> schemas.EventDetailsResult:
-            details = events.get_event(session, actor_id, event_id)
-            out = schemas.event_out(details.event, details.my_role)
-            return schemas.EventDetailsResult(
-                summary=(
-                    f"'{out.title}' on {out.date}, hosted by {details.host_name}, "
-                    f"{details.member_count} people in."
-                ),
-                event=out,
-                host_name=details.host_name,
-                member_count=details.member_count,
+        """The event at a glance: date, place, budget, host, how many people are in, your
+        role, how the shopping list is doing (counts + estimate vs budget), money spent and
+        YOUR balance, and Secret Santa status (never who has whom)."""
+        return run_tool(
+            lambda session, actor_id: schemas.event_details_result(
+                events.get_event(session, actor_id, event_id)
             )
-
-        return run_tool(action)
+        )
 
     @mcp.tool(title="Update event", annotations=OVERWRITES)
     def update_event(
