@@ -10,8 +10,8 @@ from sqlmodel import Session
 import eventer_mcp
 from eventer_mcp import cli, runtime
 from eventer_mcp.app import mcp
-from eventer_mcp.db import make_engine
-from eventer_mcp.services.users import find_user_by_token
+from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.services.users import find_user_by_token, get_or_create_local_user
 
 
 def test_package_has_version() -> None:
@@ -137,3 +137,71 @@ def test_cli_user_create_rejects_a_bad_name(
     captured = capsys.readouterr()
     assert (exit_code, captured.out) == (1, "")
     assert "can't be empty" in captured.err
+
+
+def test_cli_rotate_token_replaces_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange - Dana exists; `user list` shows her id
+    db_url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    cli.main(["user", "create", "--name", "Dana"])
+    old = next(w for w in capsys.readouterr().out.split() if w.startswith("etk_"))
+    cli.main(["user", "list"])
+    dana_id = capsys.readouterr().out.split()[0]
+
+    # Act
+    exit_code = cli.main(["user", "rotate-token", "--id", dana_id])
+
+    # Assert - the printed token is Dana's now; the old one is dead
+    new = next(w for w in capsys.readouterr().out.split() if w.startswith("etk_"))
+    with Session(make_engine(db_url)) as session:
+        owner_new, owner_old = find_user_by_token(session, new), find_user_by_token(session, old)
+    with check:
+        assert exit_code == 0
+    with check:
+        assert owner_new is not None and owner_new.id == dana_id
+    with check:
+        assert owner_old is None
+
+
+def test_cli_rotate_token_of_an_unknown_id(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Act
+    exit_code = cli.main(["user", "rotate-token", "--id", "usr_nobody"])
+
+    # Assert
+    with check:
+        assert exit_code == 1
+    with check:
+        assert "user list" in capsys.readouterr().err
+
+
+def test_cli_user_list_when_empty(capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    exit_code = cli.main(["user", "list"])
+
+    # Assert
+    with check:
+        assert exit_code == 0
+    with check:
+        assert capsys.readouterr().out.startswith("No users yet.")
+
+
+def test_cli_user_list_marks_the_local_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange - the local user "Me" exists (stdio without a token created it)
+    db_url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    engine = make_engine(db_url)
+    init_db(engine)
+    with session_scope(engine) as session:
+        get_or_create_local_user(session)
+
+    # Act
+    cli.main(["user", "list"])
+
+    # Assert
+    assert capsys.readouterr().out.rstrip().endswith("Me  (local user, stdio without a token)")

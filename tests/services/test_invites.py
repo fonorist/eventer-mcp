@@ -8,6 +8,7 @@ from sqlmodel import Session
 from eventer_mcp.db import init_db, make_engine, session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Invite, Role, utcnow
+from eventer_mcp.ratelimit import FailureLimiter
 from eventer_mcp.services import invites
 from eventer_mcp.services.events import create_event, list_my_events, update_event
 from eventer_mcp.services.guests import remove_guest
@@ -344,3 +345,67 @@ def test_moving_the_event_never_shortens_or_revives_invites(
 
     # Assert
     assert (long_one.expires_at, expired.expires_at) == (long_before, expired_before)
+
+
+# --- wrong invite codes are limited (PLAN 6.1) -------------------------------------------
+
+
+@pytest.fixture
+def fresh_limit(monkeypatch: pytest.MonkeyPatch) -> FailureLimiter:
+    """A fresh counter per test (the real one lives for the whole process), on a clock
+    that stands still - so "try again in 60 minutes" is exact on every machine."""
+    limiter = FailureLimiter(invites.WRONG_CODES_PER_HOUR, window_seconds=3600, clock=lambda: 0.0)
+    monkeypatch.setattr(invites, "wrong_codes", limiter)
+    return limiter
+
+
+def test_after_ten_wrong_codes_even_a_right_one_must_wait(
+    session: Session, new_user: NewUser, new_event: NewEvent, fresh_limit: FailureLimiter
+) -> None:
+    # Arrange - Dana types 10 made-up codes
+    george, dana = new_user("George"), new_user("Dana")
+    code = invites.create_invite(session, george, new_event(george)).invite.code
+    for _ in range(invites.WRONG_CODES_PER_HOUR):
+        with pytest.raises(NotFound):
+            invites.join_event(session, dana, "WRONGCOD")
+
+    # Act + Assert - the 11th try is refused before the code is even looked at
+    with pytest.raises(Conflict, match=r"Too many wrong invite codes\. Try again in 60 minute"):
+        invites.join_event(session, dana, code)
+
+
+def test_expired_codes_do_not_count_as_guesses(
+    session: Session, new_user: NewUser, new_event: NewEvent, fresh_limit: FailureLimiter
+) -> None:
+    # Arrange - 10 tries with a REAL code that has expired
+    george, dana = new_user("George"), new_user("Dana")
+    old = invites.create_invite(session, george, new_event(george), expires_in_days=1).invite
+    old.expires_at = utcnow() - timedelta(minutes=1)
+    session.add(old)
+    session.flush()
+    for _ in range(invites.WRONG_CODES_PER_HOUR):
+        with pytest.raises(Conflict, match="expired"):
+            invites.join_event(session, dana, old.code)
+
+    # Act - the host sends a new code
+    fresh = invites.create_invite(session, george, old.event_id).invite.code
+    result = invites.join_event(session, dana, fresh)
+
+    # Assert
+    assert result.already_member is False
+
+
+def test_one_persons_wrong_codes_do_not_block_another(
+    session: Session, new_user: NewUser, new_event: NewEvent, fresh_limit: FailureLimiter
+) -> None:
+    # Arrange
+    george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
+    code = invites.create_invite(session, george, new_event(george)).invite.code
+    for _ in range(invites.WRONG_CODES_PER_HOUR):
+        fresh_limit.record_failure(dana)
+
+    # Act
+    result = invites.join_event(session, alex, code)
+
+    # Assert
+    assert result.already_member is False

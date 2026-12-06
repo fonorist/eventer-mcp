@@ -11,7 +11,8 @@ George writes this code with you and must be able to explain every line in inter
 - `uv run pyright` — types
 - `uv run mcp dev src/eventer_mcp/app.py` — MCP Inspector. It doesn't pass your shell's EVENTER_TOKEN on: add it in the Inspector's server settings (env rows), or it acts as the local user "Me"
 - `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
-- `uv run eventer-mcp run --transport stdio|http` — run server
+- `uv run eventer-mcp run --transport stdio|http` — run server (http: 127.0.0.1:8000/mcp, bearer token required)
+- `uv run eventer-mcp user create --name <n>` / `user list` / `user rotate-token --id <usr_...>` — manage users (tokens printed once)
 
 ## SDK version — important
 We use the official MCP Python SDK **v2** (`mcp>=2.3,<3`), class `MCPServer` from `mcp.server`.

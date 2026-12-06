@@ -4,7 +4,8 @@ Privacy rule: if you're not a member, an event does not exist for you. Missing a
 "not yours" give the SAME NotFound message, so nobody can probe which IDs exist.
 """
 
-from sqlmodel import Session
+from sqlalchemy import update
+from sqlmodel import Session, col
 
 from eventer_mcp.errors import Forbidden, NotFound
 from eventer_mcp.models import Event, Membership, Role
@@ -30,3 +31,21 @@ def require_host(session: Session, event_id: str, actor_id: str) -> Event:
     if membership.role != Role.HOST:
         raise Forbidden("Only the host can do this. Ask the host to make the change.")
     return event
+
+
+def lock_membership(session: Session, event_id: str, user_id: str) -> bool:
+    """Lock the person's membership row and say whether it still exists.
+
+    A no-op UPDATE is the lock (the same trick as items._lock: it works on SQLite and
+    Postgres alike). On Postgres it WAITS for a removal that's in progress, then sees
+    the row gone (rowcount 0). Use it right before changing something that a removal
+    cleans up, like claims, so the change can't land after the removal.
+    Lock order everywhere: membership first, then items - so removal and claim never
+    wait on each other in a circle (no deadlock).
+    """
+    result = session.connection().execute(
+        update(Membership)
+        .where(col(Membership.event_id) == event_id, col(Membership.user_id) == user_id)
+        .values(user_id=user_id)
+    )
+    return result.rowcount > 0

@@ -1,9 +1,14 @@
-"""Users: create them, find them by token, and the auto-created local user."""
+"""Users: create them, find them by token, replace a token, and the auto-created local user.
+
+These are admin actions (the CLI, and Project 2's admin endpoint in 6.2), not tools:
+no model can create users or change anyone's token.
+"""
 
 from dataclasses import dataclass
 
 from sqlmodel import Session, col, select
 
+from eventer_mcp.errors import NotFound
 from eventer_mcp.models import NAME_MAX, User
 from eventer_mcp.services._validate import clean_text
 from eventer_mcp.tokens import hash_token, new_token
@@ -31,6 +36,24 @@ def create_user(session: Session, display_name: str) -> NewUser:
     session.add(user)
     session.flush()  # assigns/validates now, so errors surface inside this call
     return NewUser(user=user, token=token)
+
+
+def rotate_token(session: Session, user_id: str) -> NewUser:
+    """Give the user a NEW token; the old one stops working at once (its hash is gone).
+    Use it when a token leaked (pasted in a chat, committed by mistake)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise NotFound(f"No user '{user_id}'. `eventer-mcp user list` shows the ids.")
+    token = new_token()
+    user.token_hash = hash_token(token)
+    session.add(user)
+    session.flush()
+    return NewUser(user=user, token=token)
+
+
+def list_users(session: Session) -> list[User]:
+    """Every user, oldest first (for the CLI: ids and names, never tokens)."""
+    return list(session.exec(select(User).order_by(col(User.created_at), col(User.id))).all())
 
 
 def find_user_by_token(session: Session, token: str) -> User | None:

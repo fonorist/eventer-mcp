@@ -113,9 +113,14 @@ def remove_guest(session: Session, actor_id: str, event_id: str, user_id: str) -
 
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
-    delete_claims_of_user(session, event_id, user_id)
     redraw = santa.on_member_removed(session, event_id, user_id)  # before the membership goes
+    # Membership FIRST, claims after: deleting the row locks it, so a claim being made at
+    # this moment either finishes first (and its claim is dropped below) or waits and then
+    # finds the person gone (items.claim_item -> lock_membership). Same lock order as a
+    # claim (membership, then items): the two can't deadlock.
     session.delete(membership)
+    session.flush()
+    delete_claims_of_user(session, event_id, user_id)
     session.add(RemovedGuest(event_id=event_id, user_id=user_id))
     session.flush()
 

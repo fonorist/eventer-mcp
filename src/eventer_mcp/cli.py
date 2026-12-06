@@ -7,8 +7,12 @@ Important: in stdio mode stdout carries the MCP protocol, so never print() to it
 import argparse
 import sys
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from eventer_mcp import __version__
+
+if TYPE_CHECKING:  # only for type hints: keeps `--help` from loading SQLAlchemy
+    from sqlalchemy import Engine
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -29,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     user_sub = user.add_subparsers(dest="user_command", required=True)
     create = user_sub.add_parser("create", help="create a user and print their token")
     create.add_argument("--name", required=True, help="display name, e.g. Dana")
+    user_sub.add_parser("list", help="list users: ids and names (never tokens)")
+    # `eventer-mcp user rotate-token --id usr_x` -> new token; the old one stops working.
+    rotate = user_sub.add_parser("rotate-token", help="replace a user's token (e.g. it leaked)")
+    rotate.add_argument("--id", required=True, help="the user's id, from `user list`")
 
     return parser
 
@@ -58,7 +66,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Blocks until the client (e.g. Claude Desktop) closes the connection.
         mcp.run("stdio")
     elif command == "user":
-        # Only "create" exists so far (argparse enforces it).
+        if args.user_command == "list":
+            return _list_users()
+        if args.user_command == "rotate-token":
+            return _rotate_token(args.id)
         return _create_user(args.name)
     return 0
 
@@ -84,18 +95,63 @@ def _run_http() -> int:
     return 0
 
 
+def _engine() -> "Engine":
+    """The configured database (DATABASE_URL, or the local SQLite file), tables created."""
+    from eventer_mcp.config import load_settings
+    from eventer_mcp.db import init_db, make_engine
+
+    engine = make_engine(load_settings().database_url)
+    init_db(engine)
+    return engine
+
+
+def _print_token(token: str) -> None:
+    print(f"Token (shown only now - keep it secret): {token}")
+    print('Claude Desktop config: "env": { "EVENTER_TOKEN": "<the token>" }')
+
+
+def _list_users() -> int:
+    from eventer_mcp.db import session_scope
+    from eventer_mcp.services.users import list_users
+
+    with session_scope(_engine()) as session:
+        rows = [(u.id, u.display_name, u.is_local) for u in list_users(session)]
+    if not rows:
+        print("No users yet. Create one with: eventer-mcp user create --name <name>")
+    for user_id, name, is_local in rows:
+        print(f"{user_id}  {name}" + ("  (local user, stdio without a token)" if is_local else ""))
+    return 0
+
+
+def _rotate_token(user_id: str) -> int:
+    """Replace a user's token and print the new one ONCE; the old one is dead from now."""
+    from eventer_mcp.db import session_scope
+    from eventer_mcp.errors import NotFound
+    from eventer_mcp.services.users import rotate_token
+
+    try:
+        with session_scope(_engine()) as session:
+            new = rotate_token(session, user_id)
+            name, token = new.user.display_name, new.token
+    except NotFound as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    print(f"New token for {name} ({user_id}). The old token no longer works.")
+    _print_token(token)
+    return 0
+
+
 def _create_user(name: str) -> int:
     """Create a user in the configured database and print the token ONCE.
 
     This is a normal terminal command, not the MCP server, so printing to stdout is fine.
     """
-    from eventer_mcp.config import load_settings
-    from eventer_mcp.db import init_db, make_engine, session_scope
+    from eventer_mcp.db import session_scope
     from eventer_mcp.errors import InvalidInput
     from eventer_mcp.services.users import create_user
 
-    engine = make_engine(load_settings().database_url)
-    init_db(engine)
+    engine = _engine()
     try:
         with session_scope(engine) as session:
             new = create_user(session, name)
@@ -105,8 +161,7 @@ def _create_user(name: str) -> int:
         return 1
 
     print(f"Created user {display_name} ({user_id}).")
-    print(f"Token (shown only now - keep it secret): {token}")
-    print('Claude Desktop config: "env": { "EVENTER_TOKEN": "<the token>" }')
+    _print_token(token)
     return 0
 
 
