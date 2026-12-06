@@ -6,6 +6,7 @@ The only lazy path is `uv run mcp dev` (MCP Inspector), which imports app.py wit
 our CLI and always runs over stdio. Tests install their own with `set_runtime(...)`.
 """
 
+import logging
 import threading
 from dataclasses import dataclass
 
@@ -14,6 +15,8 @@ from sqlalchemy import Engine
 from eventer_mcp.config import Settings, load_settings
 from eventer_mcp.db import init_db, make_engine
 from eventer_mcp.identity import Transport
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,15 @@ def build_runtime(transport: Transport, settings: Settings | None = None) -> Run
     settings = settings or load_settings()
     engine = make_engine(settings.database_url)
     init_db(engine)
+    if transport == "stdio" and settings.token is None:
+        # Say it out loud: a client that doesn't pass EVENTER_TOKEN on (the MCP Inspector
+        # only passes a few system variables) silently gets the local user "Me" otherwise.
+        # Logged to stderr - stdout belongs to the MCP protocol.
+        logger.warning(
+            "No EVENTER_TOKEN set: acting as the local user 'Me' (database: %s). "
+            "To act as someone else, pass their token in the client's env settings.",
+            settings.database_url,
+        )
     return Runtime(settings=settings, transport=transport, engine=engine)
 
 
