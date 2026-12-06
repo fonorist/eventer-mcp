@@ -9,7 +9,7 @@ George writes this code with you and must be able to explain every line in inter
 - `uv run pytest` — tests (`--cov=eventer_mcp` for coverage)
 - `uv run ruff check . && uv run ruff format .` — lint + format
 - `uv run pyright` — types
-- `uv run mcp dev src/eventer_mcp/app.py` — MCP Inspector (it drops EVENTER_TOKEN, so it acts as the local user "Me")
+- `uv run mcp dev src/eventer_mcp/app.py` — MCP Inspector. It doesn't pass your shell's EVENTER_TOKEN on: add it in the Inspector's server settings (env rows), or it acts as the local user "Me"
 - `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
 - `uv run eventer-mcp run --transport stdio|http` — run server
 
@@ -19,8 +19,9 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 
 ## Rules
 - Layers: `tools/` (thin MCP layer) → `services/` (logic + permissions, no MCP imports) → `algorithms/` (pure functions) → `models.py`/`db.py`.
-- Tools never check permissions or query the database themselves: one service call inside `run_tool`, then build the schema. If a tool needs more data, the service returns it.
+- Tools and resources never check permissions or query the database themselves: one service call inside `run_tool` / `run_resource`, then build the schema / Markdown. If they need more data, the service returns it (the "at a glance" reads live in `services/overview.py`, so `events.py` stays plain CRUD).
 - Services take `(session, actor_id, ...)`. Identity comes from `identity.current_user_id()`, **never from a tool argument**.
+- Service helpers WITHOUT `actor_id` (`net_of`, `claimed_total`, `item_stats`, ...) don't check permissions: call them only after a membership check (`require_member` or a service that does it).
 - Changing an item or its claims: lock the item first (`items._lock`: UPDATE + refresh), THEN read and check. Never decide on a copy loaded before the lock.
 - Group/identify people by user id, never by display name (names aren't unique).
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).

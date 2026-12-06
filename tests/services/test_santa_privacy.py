@@ -27,9 +27,15 @@ from sqlmodel import Session
 
 from eventer_mcp.errors import Conflict
 from eventer_mcp.services import santa
-from eventer_mcp.services.events import EventSummary, get_event, list_my_events
+from eventer_mcp.services.events import list_my_events
 from eventer_mcp.services.guests import list_guests, remove_guest
 from eventer_mcp.services.items import add_item, claim_item
+from eventer_mcp.services.overview import (
+    EventOverview,
+    EventSummary,
+    event_summary,
+    get_overview,
+)
 from eventer_mcp.services.shopping import shopping_list
 
 from .helpers import AddGuest, NewEvent, NewUser, Party
@@ -46,16 +52,21 @@ def outcome(call: Callable[[], Any]) -> str:
         return f"{type(error).__name__}: {error}"
 
 
-def _without_draw_time(summary: EventSummary) -> EventSummary:
+def _without_draw_time(seen: EventOverview) -> EventOverview:
     """drawn_at = WHEN the draw happened: public, and naturally differs between draws."""
-    return replace(summary, santa=replace(summary.santa, drawn_at=None))
+    return replace(seen, santa=replace(seen.santa, drawn_at=None))
+
+
+def _summary_without_draw_time(seen: EventSummary) -> EventSummary:
+    return replace(seen, overview=_without_draw_time(seen.overview))
 
 
 def everything_visible_to(session: Session, user: str, event: str) -> dict[str, str]:
     """Every read (and every refused change) this person can try, except my_santa_target."""
     return {
         "list_my_events": outcome(lambda: list_my_events(session, user)),
-        "get_event": outcome(lambda: _without_draw_time(get_event(session, user, event))),
+        "overview": outcome(lambda: _without_draw_time(get_overview(session, user, event))),
+        "summary": outcome(lambda: _summary_without_draw_time(event_summary(session, user, event))),
         "list_guests": outcome(lambda: list_guests(session, user, event)),
         "shopping_assignee": outcome(lambda: shopping_list(session, user, event)),
         "shopping_category": outcome(

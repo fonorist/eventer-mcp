@@ -13,7 +13,7 @@ from sqlmodel import Session
 
 from eventer_mcp import labels, schemas
 from eventer_mcp.models import Role
-from eventer_mcp.services import events, guests, invites
+from eventer_mcp.services import events, guests, invites, overview
 from eventer_mcp.tools._hints import (
     ADDITIVE,
     IDEMPOTENT_ADD,
@@ -103,7 +103,7 @@ def register(mcp: MCPServer) -> None:
         YOUR balance, and Secret Santa status (never who has whom)."""
         return run_tool(
             lambda session, actor_id: schemas.event_details_result(
-                events.get_event(session, actor_id, event_id)
+                overview.get_overview(session, actor_id, event_id)
             )
         )
 

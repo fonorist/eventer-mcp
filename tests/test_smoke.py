@@ -6,7 +6,8 @@ import pytest
 from sqlmodel import Session
 
 import eventer_mcp
-from eventer_mcp import cli
+from eventer_mcp import cli, runtime
+from eventer_mcp.app import mcp
 from eventer_mcp.db import make_engine
 from eventer_mcp.services.users import find_user_by_token
 
@@ -60,9 +61,6 @@ def test_cli_runs_stdio_server_with_a_stdio_runtime(
 ) -> None:
     # Arrange - monkeypatch swaps mcp.run for a fake that records the transport AND the
     # runtime installed at that moment, so main() doesn't block on a real server.
-    from eventer_mcp import runtime
-    from eventer_mcp.app import mcp
-
     runtime.set_runtime(None)
     seen: list[tuple[str, str]] = []
 

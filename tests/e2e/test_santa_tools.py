@@ -323,15 +323,20 @@ async def test_privacy_no_tool_reveals_anyone_elses_pair(app: Harness) -> None:
             assert [q for q in others if q in str(target) or app.ids[q] in str(target)] == []
 
 
+async def _read_paths(app: Harness) -> tuple[set[str], set[str]]:
+    """Everything a client can read: read-only tools, and resources - templates AND
+    fixed URIs (a resource without parameters is listed by list_resources only)."""
+    tools = (await app.client.list_tools()).tools
+    templates = (await app.client.list_resource_templates()).resource_templates
+    fixed = (await app.client.list_resources()).resources
+    read_only = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
+    return read_only, {t.uri_template for t in templates} | {str(r.uri) for r in fixed}
+
+
 async def test_privacy_check_covers_every_read_tool(app: Harness) -> None:
     """Guard: a new read-only tool or resource must be added to the privacy check above."""
     # Act
-    tools = (await app.client.list_tools()).tools
+    read_tools, resources = await _read_paths(app)
 
-    # Assert
-    templates = (await app.client.list_resource_templates()).resource_templates
-
-    # Assert - every read tool AND every resource is in the check
-    read_only = {t.name for t in tools if t.annotations and t.annotations.read_only_hint}
-    assert read_only - {"ping", "my_santa_target"} == set(READS)
-    assert {t.uri_template for t in templates} == set(RESOURCES)
+    # Assert - one comparison, so a failure names what's missing
+    assert (read_tools - {"ping", "my_santa_target"}, resources) == (set(READS), set(RESOURCES))

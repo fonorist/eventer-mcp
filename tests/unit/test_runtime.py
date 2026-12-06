@@ -55,3 +55,21 @@ def test_running_without_a_token_says_so(
 
     # Assert
     assert ("acting as the local user 'Me'" in caplog.text) is warned
+
+
+@pytest.mark.parametrize(
+    ("url", "logged"),
+    [
+        (  # hosted Postgres: the password must not reach stderr / Claude Desktop's logs
+            "postgresql+psycopg://eventer:s3cret@db.example.com/eventer",
+            "postgresql+psycopg://eventer:***@db.example.com/eventer",
+        ),
+        ("sqlite:///C:/Users/george/eventer.db", "sqlite:///C:/Users/george/eventer.db"),
+    ],
+)
+def test_logged_database_url_hides_the_password(url: str, logged: str) -> None:
+    # Act
+    shown = runtime.safe_url(url)
+
+    # Assert
+    assert shown == logged

@@ -2,7 +2,7 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status (2026-12-06): M0–M4 merged. M5 done on `m5-polish`: resources, prompt, tool review, and the full Claude Desktop run (5.3: all 6 scenarios + bonus passed from a fresh DB). PR + review + merge left; next M6 (hosting).
+> Status (2026-12-06): M0–M4 merged. M5 in review on `m5-polish`: resources, prompt, tool review, and the full Claude Desktop run (5.3: all 6 scenarios + bonus passed from a fresh DB) done; review round 1 fixed (overview.py read model, one status list, notes quoted, URL password hidden). Merge left; next M6 (hosting).
 > Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---

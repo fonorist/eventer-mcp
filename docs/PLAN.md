@@ -97,17 +97,18 @@ eventer-mcp/
 ├─ server.json  Dockerfile  (M6–M7)
 ├─ .github/workflows/ci.yml ✅
 ├─ src/eventer_mcp/
-│  ├─ app.py ✅            builds MCPServer, registers tools (resources/prompts in M5)
+│  ├─ app.py ✅            builds MCPServer, registers tools, resources and the prompt
 │  ├─ cli.py ✅            run --transport stdio|http, user create
 │  ├─ runtime.py ✅        settings + transport + engine, built by cli.py before serving
 │  ├─ config.py ✅  db.py ✅  models.py ✅  schemas.py ✅  errors.py ✅
 │  ├─ ids.py ✅  money.py ✅  tokens.py ✅  identity.py ✅  labels.py ✅
-│  ├─ tools/      _run.py ✅  _hints.py ✅  events.py ✅  items.py ✅  santa.py ✅  expenses.py ✅  resources.py ✅ (+ prompt)
+│  ├─ tools/      _run.py ✅  _hints.py ✅  _markdown.py ✅ (resource pages)  events.py ✅  items.py ✅
+│  │              santa.py ✅  expenses.py ✅  resources.py ✅ (+ prompt)
 │  ├─ services/   _perms.py ✅  _validate.py ✅  users.py ✅  events.py ✅  invites.py ✅  guests.py ✅
 │  │              items.py ✅  shopping.py ✅  santa.py ✅  expenses.py ✅  balances.py ✅
-│  ├─ markdown.py ✅      Markdown for the resources
+│  │              overview.py ✅ (the event at a glance: get_event + summary resource)
 │  └─ algorithms/ split.py ✅  santa.py ✅  settle.py ✅
-├─ scripts/check_server.py ✅   talk to the REAL server as a real user (passes EVENTER_TOKEN on)
+├─ scripts/check_server.py ✅   talk to the REAL server as a real user (passes EVENTER_TOKEN on; report() tested)
 └─ tests/
    ├─ conftest.py ✅        safety net (in-memory DB), engine/session fixtures
    ├─ unit/ ✅  algorithms/ ✅  services/ ✅ (helpers.py, shared fixtures)  e2e/ ✅ (harness.py: real tokens)
@@ -148,7 +149,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **0.2 Scaffold.** `uv init --package eventer-mcp` (src layout); add deps above; ruff/pyright/pytest config in `pyproject.toml`; `.gitignore` (incl. `.env`, `*.db`); `.env.example`; LICENSE; copy `CLAUDE.md` + `docs/PLAN.md` + `docs/EVENT_MCP_BRIEF.md`. ✅ `uv run pytest` runs one dummy test.
 - [x] **0.3 Hello server.** `app.py` with `MCPServer("eventer")` + a `ping` tool; `cli.py` with `run --transport stdio`. ✅ `ping` works in MCP Inspector.
 - [x] **0.4 First e2e test.** `tests/e2e/test_ping.py` using the in-memory `Client` (see Testing docs). ✅ passes.
-- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package — stricter than services/algorithms only). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
+- [x] **0.5 CI.** `.github/workflows/ci.yml`: `uv sync` → `ruff check` → `ruff format --check` → `pyright` → `pytest --cov` (fails under 80% for the whole package; since M5 also a separate ≥ 80% check on services + algorithms). Run on ubuntu + windows. Protect `main`: merge via PR only when CI is green. ✅ green on GitHub.
 - [x] **0.6 Claude Desktop.** Add `eventer` to the config (`uv --directory <repo> run eventer-mcp run`). ✅ Claude calls `ping`.
 
 ### M1 — Events, identity, invites (3 sessions, → Nov 28) ✅ done Nov 30 (PR #1 merged)
@@ -196,10 +197,10 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 - [x] **4.3 Balances & settle-up services.** `services/balances.settle_up`: everyone's paid / share / sent / received / net from stored shares (removed guests with money included, `in_event=False`) + transfers from `algorithms/settle.py`; `net_of` for remove_guest's summary. ✅ tests incl. payments reducing debts, overpaying reverses the debt, late joiner owes nothing for earlier costs, nets always sum to 0.
 - [x] **4.4 Tools + e2e.** `tools/expenses.py`: `add_expense`, `update_expense`, `delete_expense`, `list_expenses`, `record_payment` (sent or received), `delete_payment`, `settle_up` (balances + transfers in one tool). ✅ scenario 5 in Claude Desktop (2026-12-02: meat except Dana, wine auto-labelled alcohol, plan = Alex pays George ₪125) - NOTE: that run used the code from before stored shares (its data has no share rows, so balances read from it today are wrong); the final code is covered by e2e, and 5.3 re-runs scenario 5 in Desktop from a fresh DB; Santa privacy guard covers the new read tools.
 
-### M5 — Make it work well with Claude (2 sessions, → Dec 10) ✅ done on `m5-polish` (5.1–5.3 ✅; PR + review + merge left)
+### M5 — Make it work well with Claude (2 sessions, → Dec 10) — in review (5.1–5.3 ✅ on `m5-polish`; review round 1 fixed; merge left)
 
-- [x] **5.1 Resources & prompt.** `event://{event_id}/summary` + `event://{event_id}/shopping-list` (Markdown, `tools/resources.py` + `markdown.py`, errors via `run_resource`), prompt `plan_event(what?, when?)`. `get_event` now returns item counts by status, estimate vs budget, money spent, YOUR balance and Santa status. Resources are in the Santa privacy check (guard test covers resource templates; a planted leak is caught). ✅ visible + working through the real server over stdio (2026-12-06, `scripts/check_server.py` - the MCP Inspector drops EVENTER_TOKEN when it starts a server, so it can only act as the local user "Me").
-- [x] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done (2026-12-06): all 31 tools scanned as Claude sees them; filled 4 parameter descriptions + ping's title; "when to use / what next" added to list_guests, create_invite, update_my_membership, mark_item_done; 6 error messages now say what to do next and name the tool. Enforced from now on by `tests/e2e/test_tool_quality.py` (fails on any gap; mutation-checked).
+- [x] **5.1 Resources & prompt.** `event://{event_id}/summary` + `event://{event_id}/shopping-list` (Markdown, `tools/resources.py` + `tools/_markdown.py`, errors via `run_resource`; one service call each: `overview.event_summary`, `shopping.shopping_list`), prompt `plan_event(what?, when?)`. `get_event` now returns item counts by status, estimate vs budget, money spent, YOUR balance and Santa status (built by `services/overview.py`; `events.py` stays plain CRUD). Resources are in the Santa privacy check (guard test covers resource templates and fixed resources; a planted leak is caught). ✅ visible + working through the real server over stdio (2026-12-06, `scripts/check_server.py` - the MCP Inspector doesn't pass your shell's EVENTER_TOKEN on; without it in the Inspector's env settings it acts as the local user "Me"; the server now warns at startup, URL password hidden).
+- [x] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done (2026-12-06): all 31 tools scanned as Claude sees them; filled 4 parameter descriptions + ping's title; "when to use / what next" added to list_guests, create_invite, update_my_membership, mark_item_done; 6 error messages now say what to do next and name the tool. Enforced from now on by `tests/e2e/test_tool_quality.py` (tools, resources and the prompt; fails on any gap; mutation-checked); exact hint values pinned in `test_event_tools.py`.
 - [x] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms. ✅ 2026-12-06: all 6 + bonus passed first try, nothing to fix. Settle-up: Maya→George ₪143.33, Alex→George ₪53.33, Dana ₪0. Coverage ~99%. Screenshots: shopping list, settle-up, Dana's Santa reveal (for M7 README).
 
 ### M6 — Remote hosting (3 sessions, → Dec 13)
@@ -236,7 +237,7 @@ Each service function gets at least: 1 happy path, 1 permission test, 1 edge cas
 
 **Special tests (never cut):** Santa privacy leak test (3.3); settle-up property tests (4.1).
 
-**Automatic gate — CI on every push/PR:** ruff (lint + format) → pyright (types) → pytest → coverage ≥ 80% on `services/` + `algorithms/` (build fails below). From M6 also against Postgres.
+**Automatic gate — CI on every push/PR:** ruff (lint + format) → pyright (types) → pytest → coverage ≥ 80% for the whole `eventer_mcp` package (`fail_under = 80` in pyproject.toml) AND, as a separate CI step, ≥ 80% on `services/` + `algorithms/` alone (a whole-package average could hide weak services). Build fails below either. From M6 also against Postgres.
 
 **Workflow:** one branch + PR per milestone; merge only when CI is green. Before merging, ask Claude Code to review the diff.
 
