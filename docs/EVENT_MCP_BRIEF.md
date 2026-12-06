@@ -2,7 +2,7 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status (2026-12-06): M0–M5 merged (M5: resources, prompt, tool review, full Claude Desktop run - all 6 scenarios passed from a fresh DB; 2 review rounds). Next: M6 (hosting) - 6.0 needs George's OK to pick a host and sign up.
+> Status (2026-12-06): M0–M5 merged (M5: resources, prompt, tool review, full Claude Desktop run - all 6 scenarios passed from a fresh DB; 2 review rounds). M6 (hosting) on `m6-hosting`: 6.0 ✅ Render free + Neon free; next 6.1 HTTP mode.
 > Target ship date: ~2026-12-17 (evenings, ~2.5 h).
 
 ---
@@ -265,7 +265,8 @@ importable and the tool descriptions model-friendly; Project 2's eval suite will
 
 Resolved 2026-11-23: name = `eventer-mcp`; code on George's Windows PC (`D:\projects\eventer-mcp`) + GitHub,
 George implements with Claude Code; users via CLI/admin endpoint only; dev OS = Windows.
-Still open: hosting (Railway vs Render+Supabase) — decide at task 6.0.
+Resolved 2026-12-06 (task 6.0): hosting = Render free web service + Neon free Postgres; Render Starter ($7/month) only if the
+~1 min wake-up after 15 idle minutes is still annoying with a wake-up call from Project 2.
 
 ## 17. Working agreements for agents
 

@@ -16,7 +16,7 @@
 | Identity | Per-user bearer tokens. P2 creates a user per guest (admin endpoint) and calls with that guest's token. |
 | First run | Local stdio mode auto-creates a default user + SQLite file. Zero setup for recruiters. |
 | Code | `D:\projects\eventer-mcp` (PyCharm project) → GitHub. You implement with Claude Code. |
-| Hosting | Decide at M6 (Railway vs Render+Supabase). Until then: Dockerfile + `DATABASE_URL`, nothing host-specific. |
+| Hosting | **Render (web service, free) + Neon (Postgres, free)** — decided 2026-12-06 (task 6.0). Nothing host-specific in code: Dockerfile + `DATABASE_URL`. |
 | Order | Finish P1 fully (incl. publish) before P2. |
 | SDK | **Official MCP Python SDK v2** (`mcp>=2.3,<3`, class `MCPServer`). Not the separate `fastmcp` package. |
 
@@ -205,7 +205,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 
 ### M6 — Remote hosting (3 sessions, → Dec 13)
 
-- [ ] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup.
+- [x] **6.0 Pick host** (15 min): Railway vs Render free + Supabase. Write decision in memory. **[OK]** for account signup. ✅ 2026-12-06: **Render free + Neon free.** Why: Render's free Postgres expires after 30 days and Supabase free pauses after a week idle (a recruiter in February would find it off); Neon free never expires and wakes in ~ms. Railway: Oct 2026 breach of customer env vars. Known cost: Render free sleeps after 15 min idle, ~1 min to wake. Plan: try a "wake up" call from Project 2 when a guest opens the chat; if waiting is still annoying, George moves the web service to Render Starter ($7/month). George signs up himself at 6.4 (nothing needed before that: CI tests Postgres in a container).
 - [ ] **6.1 HTTP mode.** `TokenVerifier` → user (`AccessToken.client_id` = user id; `identity.current_user_id(transport="http")` already fails closed); `cli.py` must call `set_runtime(build_runtime("http"))` before serving (test it: no token → refused, never "Me"); check the token's user still exists; token revoke/rotate (`user rotate-token`); limit failed `join_event` attempts per user; `AuthSettings`; `transport_security` allowed hosts from env; `run --transport http`. ✅ two tokens act as two users via Inspector locally; no token → 401. Known rare race to close here (many concurrent users): a guest claiming an item while being removed can keep that claim — fix by deleting the membership first (takes its lock) and re-checking membership in `claim_item` after `_lock`. Same family on Postgres: an expense added at the moment its payer is removed (harmless now: removed guests stay in the books). Two edits of one expense are serialized by its row lock (`expenses._lock`) — SQLite queues writers anyway, so a race test can only fail on Postgres: add one there.
 - [ ] **6.2 Admin endpoint for P2.** `POST /admin/users` (header `X-Admin-Key`) → `{user_id, token}`. ✅ tests: wrong key refused.
 - [ ] **6.3 Postgres + Alembic.** `DATABASE_URL` for Postgres; first Alembic migration; CI also runs tests against a Postgres service container. ✅ green. Use **psycopg 3** (`psycopg[binary]`): `is_race` reads `.sqlstate` (psycopg2 has `.pgcode` instead, which would silently never match). First migration: add server defaults (`contains`, `excludes`, `auto_expiry`).
