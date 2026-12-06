@@ -60,3 +60,37 @@ def test_real_environment_is_used_by_default(monkeypatch: pytest.MonkeyPatch) ->
 
     # Assert
     assert settings.token == "etk_from_env"
+
+
+def test_http_settings_are_read() -> None:
+    # Arrange - what a host like Render sets
+    env = {
+        "HOST": "0.0.0.0",
+        "PORT": "10000",
+        "EVENTER_ALLOWED_HOSTS": " a.example.com, b.example.com ,",
+    }
+
+    # Act
+    settings = load_settings(env)
+
+    # Assert
+    assert (settings.host, settings.port, settings.allowed_hosts) == (
+        "0.0.0.0",
+        10000,
+        ("a.example.com", "b.example.com"),
+    )
+
+
+def test_http_defaults_only_this_computer_can_connect() -> None:
+    # Act
+    settings = load_settings({})
+
+    # Assert
+    assert (settings.host, settings.port, settings.allowed_hosts) == ("127.0.0.1", 8000, ())
+
+
+@pytest.mark.parametrize("port", ["abc", "0", "70000", "-1"])
+def test_bad_port_is_refused(port: str) -> None:
+    # Act + Assert
+    with pytest.raises(ValueError, match="PORT must be a number"):
+        load_settings({"PORT": port})

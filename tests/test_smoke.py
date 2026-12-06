@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import pytest
+import uvicorn
+from pytest_check import check
 from sqlmodel import Session
 
 import eventer_mcp
@@ -31,15 +33,41 @@ def test_cli_default_is_stdio() -> None:
     assert args.transport == "stdio"
 
 
-def test_cli_http_not_ready_yet() -> None:
-    # Arrange
-    argv = ["run", "--transport", "http"]
+def test_cli_runs_http_with_an_http_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange - a fake uvicorn.run records what it would serve, and the runtime at that moment
+    runtime.set_runtime(None)
+    seen: list[tuple[str, int, str]] = []
+
+    def fake_run(app: object, host: str, port: int) -> None:
+        installed = runtime.installed_runtime()
+        seen.append((host, port, installed.transport if installed else "NOT SET"))
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setenv("PORT", "9123")
 
     # Act
-    exit_code = cli.main(argv)
+    exit_code = cli.main(["run", "--transport", "http"])
 
-    # Assert - exit code 2 = "can't do that yet". Replaced by a real test in M6.
-    assert exit_code == 2
+    # Assert - local by default, PORT honoured, HTTP identity rules installed first
+    assert (exit_code, seen) == (0, [("127.0.0.1", 9123, "http")])
+
+
+def test_cli_http_refuses_a_public_host_without_allowed_hosts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.delenv("EVENTER_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not serve"))
+
+    # Act
+    exit_code = cli.main(["run", "--transport", "http"])
+
+    # Assert
+    with check:
+        assert exit_code == 2
+    with check:
+        assert "set EVENTER_ALLOWED_HOSTS" in capsys.readouterr().err
 
 
 def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:

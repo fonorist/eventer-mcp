@@ -6,8 +6,8 @@ argument. If a tool took `user_id`, the model could simply act as anyone.
 Modes:
 - tests:  `with override(user_id):` forces the caller (the in-memory test client has no auth)
 - stdio:  EVENTER_TOKEN env var -> its user; not set -> the auto-created local user
-- HTTP:   bearer token from the request. The SDK's TokenVerifier (milestone M6) checks
-          it and records the user id; we read it with get_access_token().
+- HTTP:   bearer token from the request. Our TokenVerifier (http_app.py) checks it
+          and records the user id; we read it with get_access_token().
           NO fallback here: a request without a valid token is refused, never "Me".
           (Fail closed: if in doubt, deny.)
 """
@@ -49,11 +49,11 @@ def current_user_id(session: Session, settings: Settings, *, transport: Transpor
     """
     if transport == "http":
         # The test override is deliberately NOT honoured here: over HTTP the only way
-        # to be someone is a verified bearer token. (M6: also check the user exists.)
+        # to be someone is a verified bearer token (the verifier found its user).
         access = get_access_token()
         if access is None:
             raise Unauthenticated("Missing or invalid bearer token.")
-        return access.client_id  # our TokenVerifier stores the user id here (M6)
+        return access.client_id  # UserTokenVerifier stores the user id here
 
     forced = _override.get()
     if forced is not None:

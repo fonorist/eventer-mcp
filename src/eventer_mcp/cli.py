@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     run = sub.add_parser("run", help="run the MCP server (default)")
-    # stdio = local, launched by Claude Desktop/Code. http = hosted server (milestone M6).
+    # stdio = local, launched by Claude Desktop/Code. http = hosted server (token required).
     run.add_argument("--transport", choices=["stdio", "http"], default="stdio")
 
     # `eventer-mcp user create --name Dana` -> prints the new user's token once.
@@ -46,22 +46,41 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if command == "run":
         if transport == "http":
-            # Errors go to stderr. stdout must stay clean for the MCP protocol.
-            print("HTTP transport arrives in milestone M6.", file=sys.stderr)
-            return 2
+            return _run_http()
         # Imported here, not at the top, so `--help` and `--version` don't load the
         # whole server and SDK.
         from eventer_mcp.app import mcp
         from eventer_mcp.runtime import build_runtime, set_runtime
 
         # Build the runtime BEFORE serving, with the transport we're about to serve:
-        # the identity rules must match it (M6 will do the same with "http").
+        # the identity rules must match it.
         set_runtime(build_runtime("stdio"))
         # Blocks until the client (e.g. Claude Desktop) closes the connection.
         mcp.run("stdio")
     elif command == "user":
         # Only "create" exists so far (argparse enforces it).
         return _create_user(args.name)
+    return 0
+
+
+def _run_http() -> int:
+    """Serve over HTTP (the hosted server): every request needs a bearer token."""
+    import uvicorn
+
+    from eventer_mcp.http_app import build_http_app
+    from eventer_mcp.runtime import build_runtime, set_runtime
+
+    # Same rule as stdio: the runtime is built BEFORE serving, with HTTP's identity rules
+    # (a verified token, never the local user "Me").
+    runtime = build_runtime("http")
+    try:
+        app = build_http_app(runtime)
+    except ValueError as error:  # e.g. public HOST without EVENTER_ALLOWED_HOSTS
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+    set_runtime(runtime)
+    # Blocks until the process is stopped (Ctrl+C locally, the host on redeploy).
+    uvicorn.run(app, host=runtime.settings.host, port=runtime.settings.port)
     return 0
 
 
