@@ -377,11 +377,17 @@ def my_santa_target(session: Session, actor_id: str, event_id: str) -> SantaTarg
     require_member(session, event_id, actor_id)
     config = _require_config(session, event_id)
     if config.drawn_at is None:
-        raise Conflict("The Secret Santa draw hasn't happened yet.")
+        raise Conflict(
+            "The Secret Santa draw hasn't happened yet. The host draws with santa_draw once "
+            "everyone has joined."
+        )
     pair = session.get(SantaPair, {"event_id": event_id, "giver_id": actor_id})
     if pair is None:
         if not _entry(session, event_id, actor_id).active:
-            raise Conflict("You're not taking part in this Secret Santa.")
+            raise Conflict(
+                "You're not taking part in this Secret Santa (you opted out). "
+                "Opt back in with set_santa_participation(take_part=true)."
+            )
         raise Conflict(
             "You're not in this round (you joined or opted in after the draw). You'll be in "
             "the next draw - when the host resets and draws again, or when a fresh circle is "

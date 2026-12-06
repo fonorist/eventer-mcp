@@ -114,7 +114,7 @@ def _get_item(session: Session, actor_id: str, item_id: str) -> tuple[Item, Memb
             return item, membership
         except NotFound:
             pass
-    raise NotFound(f"Item '{item_id}' not found. Use the shopping list to see item ids.")
+    raise NotFound(f"Item '{item_id}' not found. Use shopping_list to see item ids.")
 
 
 def _lock(session: Session, item: Item) -> None:
@@ -123,7 +123,7 @@ def _lock(session: Session, item: Item) -> None:
         update(Item).where(col(Item.id) == item.id).values(updated_at=utcnow())
     )
     if result.rowcount == 0:  # deleted by someone else since we loaded it (Postgres)
-        raise NotFound(f"Item '{item.id}' not found. Use the shopping list to see item ids.")
+        raise NotFound(f"Item '{item.id}' not found. Use shopping_list to see item ids.")
     session.refresh(item)
 
 
@@ -291,12 +291,17 @@ def claim_item(
     available = item.quantity - others  # the most I can bring in total
     if quantity is None:
         if my_now == 0 and available <= 0:
-            raise Conflict(f"Nothing left to claim: all of '{item.name}' is already taken.")
+            raise Conflict(
+                f"Nothing left to claim: all of '{item.name}' is already taken. "
+                "shopping_list(only_open=true) shows what's still needed."
+            )
         target = available  # if I already hold everything, this changes nothing (safe retry)
     else:
         target = quantity
         if target > available:
-            raise Conflict(f"Only {available} of '{item.name}' left to claim.")
+            raise Conflict(
+                f"Only {available} of '{item.name}' left to claim. Claim {available} or fewer."
+            )
 
     if target == 0:  # 3. write
         if mine is not None:
@@ -352,7 +357,7 @@ def reopen_item(session: Session, actor_id: str, item_id: str) -> ItemView:
     """
     item, membership = _get_item(session, actor_id, item_id)
     if membership.role != Role.HOST:
-        raise Forbidden("Only the host can reopen an item.")
+        raise Forbidden("Only the host can reopen an item. Ask the host.")
     _lock(session, item)
     if item.done_at is not None:
         item.done_at = None

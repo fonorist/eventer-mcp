@@ -197,7 +197,7 @@ After each session: commit, push, CI green, add 2 lines to `PROJECT_MEMORY.md` p
 ### M5 — Make it work well with Claude (2 sessions, → Dec 10)
 
 - [x] **5.1 Resources & prompt.** `event://{event_id}/summary` + `event://{event_id}/shopping-list` (Markdown, `tools/resources.py` + `markdown.py`, errors via `run_resource`), prompt `plan_event(what?, when?)`. `get_event` now returns item counts by status, estimate vs budget, money spent, YOUR balance and Santa status. Resources are in the Santa privacy check (guard test covers resource templates; a planted leak is caught). ✅ visible + working through the real server over stdio (2026-12-06, `scripts/check_server.py` - the MCP Inspector drops EVENTER_TOKEN when it starts a server, so it can only act as the local user "Me").
-- [ ] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done.
+- [x] **5.2 Tool review.** Every tool: clear name, docstring says when to use it, annotations right, output = structured + one-line summary, errors say how to fix. ✅ checklist done (2026-12-06): all 31 tools scanned as Claude sees them; filled 4 parameter descriptions + ping's title; "when to use / what next" added to list_guests, create_invite, update_my_membership, mark_item_done; 6 error messages now say what to do next and name the tool. Enforced from now on by `tests/e2e/test_tool_quality.py` (fails on any gap; mutation-checked).
 - [ ] **5.3 Full run.** All 6 scenarios in Claude Desktop from a fresh DB; fix what breaks; note screenshots for README. ✅ all pass; coverage ≥ 80% on services + algorithms.
 
 ### M6 — Remote hosting (3 sessions, → Dec 13)

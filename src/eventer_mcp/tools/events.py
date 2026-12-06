@@ -39,10 +39,10 @@ def register(mcp: MCPServer) -> None:
     def create_event(
         title: Annotated[str, Field(description="e.g. 'New Year party'")],
         date: Annotated[str, Field(description="YYYY-MM-DD, e.g. '2026-12-31'")],
-        location: str | None = None,
+        location: Annotated[str | None, Field(description="e.g. 'My place, Tel Aviv'")] = None,
         budget: Amount = None,
         currency: Annotated[str | None, Field(description="ILS (default), USD, EUR or GBP")] = None,
-        notes: str | None = None,
+        notes: Annotated[str | None, Field(description="Anything guests should know")] = None,
     ) -> schemas.EventResult:
         """Create a new event. The calling user becomes its host.
 
@@ -110,7 +110,7 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(title="Update event", annotations=OVERWRITES)
     def update_event(
         event_id: EventId,
-        title: str | None = None,
+        title: Annotated[str | None, Field(description="New name of the event")] = None,
         date: Annotated[str | None, Field(description="YYYY-MM-DD")] = None,
         location: Annotated[str | None, Field(description="'' clears it")] = None,
         budget: Annotated[
@@ -155,7 +155,10 @@ def register(mcp: MCPServer) -> None:
             ),
         ] = None,
     ) -> schemas.InviteResult:
-        """Create an invite code guests can use to join the event. Host only."""
+        """Create an invite code guests can use to join the event. Host only.
+
+        Give the code to the user to share. By default it has no use limit and is valid
+        until the day after the event (moving the event later extends it)."""
 
         def action(session: Session, actor_id: str) -> schemas.InviteResult:
             created = invites.create_invite(
@@ -203,7 +206,10 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(title="List guests", annotations=READ_ONLY)
     def list_guests(event_id: EventId) -> schemas.GuestsResult:
-        """Who is in the event: host first, with dietary needs.
+        """Who is in the event: host first, with dietary needs and what they don't consume.
+
+        Use it to get user ids (for Santa exclusions, split_among / exclude on expenses,
+        record_payment, remove_guest).
 
         A guest's notes are only shown to the host and to that guest.
         """
@@ -241,7 +247,10 @@ def register(mcp: MCPServer) -> None:
             Field(description=f"What you don't consume. {labels.HELP} [] clears it."),
         ] = None,
     ) -> schemas.MembershipResult:
-        """Change YOUR dietary needs, what you don't consume, or notes for one event."""
+        """Change YOUR dietary needs, what you don't consume, or notes for one event.
+
+        e.g. "I'm vegetarian now" -> excludes ['meat', 'fish', 'pork'] (and dietary
+        'vegetarian'). New expenses then skip you for those; old shares stay as they are."""
 
         def action(session: Session, actor_id: str) -> schemas.MembershipResult:
             m = guests.update_my_membership(

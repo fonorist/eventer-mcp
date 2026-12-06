@@ -37,7 +37,7 @@ mcp = MCPServer(
 # Annotations are hints for the client, not security:
 #   - read_only_hint=True   -> changes nothing, safe to run without asking the user
 #   - open_world_hint=False -> doesn't reach the internet / outside systems
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@mcp.tool(title="Ping", annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def ping() -> str:
     """Check that the eventer server is running. Returns 'pong' and the server version."""
     return f"pong (eventer-mcp {__version__})"

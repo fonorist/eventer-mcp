@@ -86,7 +86,7 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(title="Update item", annotations=OVERWRITES)
     def update_item(
         item_id: ItemId,
-        name: str | None = None,
+        name: Annotated[str | None, Field(description="New name, e.g. 'Red wine'")] = None,
         quantity: Annotated[int | None, Field(description="Can't go below what's claimed")] = None,
         unit: Annotated[str | None, Field(description="'' clears it")] = None,
         category: Annotated[str | None, Field(description="'' clears it")] = None,
@@ -163,7 +163,7 @@ def register(mcp: MCPServer) -> None:
         Someone bringing it can do this once it's fully claimed. The host can close it
         anyway: unclaimed units are dropped ("we needed less"), and if nobody claimed it,
         the host is recorded as bringing it. If fewer were needed, lower the quantity
-        with update_item first.
+        with update_item first. To record what it cost, use add_expense with item_id.
         """
 
         def action(session: Session, actor_id: str) -> schemas.ItemResult:
