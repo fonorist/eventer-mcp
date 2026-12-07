@@ -13,6 +13,7 @@ George writes this code with you and must be able to explain every line in inter
 - `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
 - `uv run eventer-mcp run --transport stdio|http` — run server (http: 127.0.0.1:8000/mcp, bearer token required)
 - `uv run eventer-mcp user create --name <n>` / `user list` / `user rotate-token --id <usr_...>` — manage users (tokens printed once)
+- HTTP extras: `GET /health` (no auth); `POST /admin/users` with header `X-Admin-Key: $EVENTER_ADMIN_KEY`, body `{"name": "Dana"}` → `{user_id, name, token}` (endpoint off unless the key is set, ≥32 chars)
 
 ## SDK version — important
 We use the official MCP Python SDK **v2** (`mcp>=2.3,<3`), class `MCPServer` from `mcp.server`.

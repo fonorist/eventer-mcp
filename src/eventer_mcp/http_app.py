@@ -24,6 +24,7 @@ from pydantic import AnyHttpUrl
 from sqlalchemy import Engine
 from starlette.applications import Starlette
 
+from eventer_mcp import admin
 from eventer_mcp.app import build_server
 from eventer_mcp.config import Settings
 from eventer_mcp.db import session_scope
@@ -75,8 +76,10 @@ def transport_security(settings: Settings) -> TransportSecuritySettings | None:
 
 
 def build_http_app(runtime: Runtime) -> Starlette:
-    """The ASGI app uvicorn serves: the MCP endpoint at /mcp, token required."""
+    """The ASGI app uvicorn serves: the MCP endpoint at /mcp (token required), plus
+    /health and /admin/users (admin.py). Raises ValueError for unsafe settings."""
     settings = runtime.settings
+    admin.check_admin_key(settings.admin_key)
     # issuer_url is required by the SDK. We run no OAuth server (tokens come from
     # `eventer-mcp user create` or the admin endpoint), so resource_server_url=None:
     # no OAuth discovery pages are published.
@@ -85,6 +88,7 @@ def build_http_app(runtime: Runtime) -> Starlette:
         resource_server_url=None,
     )
     server = build_server(auth=auth, token_verifier=UserTokenVerifier(runtime.engine))
+    admin.register_routes(server, runtime)
     return server.streamable_http_app(
         stateless_http=True,
         json_response=True,  # plain JSON replies: every request is one call and its answer

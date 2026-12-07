@@ -205,3 +205,20 @@ def test_cli_user_list_marks_the_local_user(
 
     # Assert
     assert capsys.readouterr().out.rstrip().endswith("Me  (local user, stdio without a token)")
+
+
+def test_cli_http_refuses_a_short_admin_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    monkeypatch.setenv("EVENTER_ADMIN_KEY", "too-short")
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not serve"))
+
+    # Act
+    exit_code = cli.main(["run", "--transport", "http"])
+
+    # Assert
+    with check:
+        assert exit_code == 2
+    with check:
+        assert "EVENTER_ADMIN_KEY must be at least 32 characters" in capsys.readouterr().err
