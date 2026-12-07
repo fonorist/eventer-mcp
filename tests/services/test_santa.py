@@ -3,12 +3,12 @@
 import contextlib
 import random
 import threading
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 from sqlmodel import Session, select
 
-from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.db import session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Membership, Role, SantaExclusion, SantaPair, SantaParticipant
 from eventer_mcp.services import invites, santa
@@ -663,7 +663,7 @@ def test_budget_can_be_removed(session: Session, four: Party) -> None:
 
 
 def test_drawing_twice_at_the_same_moment_draws_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review #4: the host's draw arrives twice at once (e.g. a retry), on a real file DB.
 
@@ -672,8 +672,7 @@ def test_drawing_twice_at_the_same_moment_draws_once(
     lock, the barrier times out, and it then sees the draw and is refused.
     """
     # Arrange
-    engine = make_engine(f"sqlite:///{(tmp_path / 'santa-race.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana, alex = (create_user(s, n).user.id for n in ("George", "Dana", "Alex"))
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id

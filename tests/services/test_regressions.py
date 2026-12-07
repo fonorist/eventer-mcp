@@ -5,12 +5,12 @@ invite expiry vs event moves, estimate after closing, removing guests, safe retr
 """
 
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 from sqlmodel import Session, select
 
-from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.db import session_scope
 from eventer_mcp.errors import Conflict, NotFound
 from eventer_mcp.models import Claim, Invite, Item, Membership, Role, utcnow
 from eventer_mcp.services import invites, items, shopping
@@ -21,12 +21,13 @@ from eventer_mcp.services.users import create_user
 from .helpers import AddGuest, NewUser, Party
 
 
-def test_claim_sees_a_quantity_change_committed_after_it_loaded_the_item(tmp_path: Path) -> None:
+def test_claim_sees_a_quantity_change_committed_after_it_loaded_the_item(
+    race_engine: Engine,
+) -> None:
     """Bug 1: the claim loaded Wine x3, the host lowered it to 1 and committed, then the
     claim went on with its stale '3' and claimed 3 of 1."""
     # Arrange
-    engine = make_engine(f"sqlite:///{(tmp_path / 'stale.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana = (create_user(s, n).user.id for n in ("George", "Dana"))
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
@@ -264,14 +265,13 @@ def test_dropping_a_claim_i_never_had_says_so(session: Session, party: Party) ->
 
 
 def test_claim_made_while_the_guest_is_being_removed_leaves_nothing_behind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Race (PLAN 6.1): Dana's claim checked "is Dana a member?", then the host removed
     her (dropping her claims) and committed, then the claim was written - a claim by
     someone no longer in the event. The claim must re-check membership under a lock."""
     # Arrange - real database file, two sessions, like two requests at once
-    engine = make_engine(f"sqlite:///{(tmp_path / 'race.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana = (create_user(s, n).user.id for n in ("George", "Dana"))
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id

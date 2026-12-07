@@ -42,9 +42,15 @@ class EventSummary:
 def get_overview(session: Session, actor_id: str, event_id: str) -> EventOverview:
     """The event at a glance (members only; non-members get NotFound)."""
     details = events.get_event(session, actor_id, event_id)  # membership check FIRST
-    spent = session.exec(
-        select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(Expense.event_id == event_id)
-    ).one()
+    # int(): Postgres returns SUM of a BIGINT as an exact decimal (SQLite as int); money
+    # is always whole agorot here, so this only fixes the type.
+    spent = int(
+        session.exec(
+            select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(
+                Expense.event_id == event_id
+            )
+        ).one()
+    )
 
     return EventOverview(
         details=details,

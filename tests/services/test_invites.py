@@ -1,11 +1,11 @@
 from collections.abc import Callable
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 from sqlmodel import Session
 
-from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.db import session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Invite, Role, utcnow
 from eventer_mcp.ratelimit import FailureLimiter
@@ -280,7 +280,7 @@ def test_used_up_code_is_rejected(session: Session, new_user: NewUser, new_event
         invites.join_event(session, alex, code)
 
 
-def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> None:
+def test_last_spot_cannot_be_taken_twice_at_the_same_time(race_engine: Engine) -> None:
     """The race from the design: two guests both see '1 spot left'.
 
     Two separate sessions (= two connections, like two simultaneous requests) on a
@@ -289,8 +289,7 @@ def test_last_spot_cannot_be_taken_twice_at_the_same_time(tmp_path: Path) -> Non
     atomic UPDATE checks the real count in the database and refuses.
     """
     # Arrange
-    engine = make_engine(f"sqlite:///{(tmp_path / 'race.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george = create_user(s, "George").user.id
         dana = create_user(s, "Dana").user.id

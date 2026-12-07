@@ -34,3 +34,31 @@ jobs:
       - name: Coverage of services + algorithms (fails under 80%)
         # The whole-package average above could hide weak services; check them on their own.
         run: uv run coverage report --include="*/services/*,*/algorithms/*" --fail-under=80
+
+  # The same tests on Postgres - the database we host on (Neon). A real Postgres runs next
+  # to the job ("service container"). conftest.py builds its tables with the real
+  # migrations, and the race tests run here for real: SQLite lets one writer in at a time.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eventer_test
+        ports: ["5432:5432"]
+        # Wait until Postgres accepts connections before the steps start.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      EVENTER_TEST_POSTGRES_URL: postgresql+psycopg://postgres:postgres@localhost:5432/eventer_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Tests on Postgres
+        run: uv run pytest

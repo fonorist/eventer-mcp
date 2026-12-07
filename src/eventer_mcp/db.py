@@ -6,13 +6,23 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, event
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection, Engine, event, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, create_engine
+
+# The first migration (migrations/versions/0001_initial_tables.py) = the schema that
+# create_all made before migrations existed.
+BASELINE_REVISION = "0001"
+# Any fixed number: Postgres "advisory lock" id that only our migrations use.
+MIGRATION_LOCK_ID = 7_315_002
 
 
 def make_engine(database_url: str) -> Engine:
@@ -36,6 +46,10 @@ def make_engine(database_url: str) -> Engine:
         ":memory:",
     )
 
+    if url.get_backend_name() == "postgresql":
+        # Hosted Postgres (Neon) closes idle connections and sleeps when unused: test a
+        # pooled connection before handing it out, instead of failing the request.
+        kwargs["pool_pre_ping"] = True
     engine = create_engine(url, **kwargs)
 
     if url.get_backend_name() == "sqlite":
@@ -57,10 +71,51 @@ def make_engine(database_url: str) -> Engine:
 
 
 def init_db(engine: Engine) -> None:
-    """Create any missing tables. Replaced by Alembic migrations in M6 (task 6.3)."""
-    import eventer_mcp.models  # noqa: F401  - registers all tables on SQLModel.metadata
+    """Bring the tables up to date: run every Alembic migration not applied yet.
 
-    SQLModel.metadata.create_all(engine)
+    Called at every startup (CLI, server); when nothing is new it only reads one row.
+    Two processes may start at the same moment (Claude Desktop launches several
+    eventer servers at once; a redeploy overlaps old and new) - see _migrate_once.
+    """
+    try:
+        _migrate_once(engine)
+    except OperationalError as error:
+        # SQLite only (Postgres waits on the lock instead): the other process created
+        # the tables between our check and our CREATE. It has finished or holds the
+        # write lock now, so a second pass finds the database up to date (or waits).
+        if engine.dialect.name != "sqlite" or not _lost_a_race(error):
+            raise
+        _migrate_once(engine)
+
+
+def _migrate_once(engine: Engine) -> None:
+    """One transaction: lock (Postgres), adopt an old database, then upgrade."""
+    with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Held until this transaction ends: a second server waits here, then sees
+            # the migrations already done.
+            connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID})
+        config = alembic_config(connection)
+        tables = set(inspect(connection).get_table_names())
+        if "user" in tables and "alembic_version" not in tables:
+            # Made by create_all before migrations existed (up to task 6.2): its tables
+            # ARE the first migration, so record that instead of creating them again.
+            command.stamp(config, BASELINE_REVISION)
+        command.upgrade(config, "head")
+
+
+def _lost_a_race(error: OperationalError) -> bool:
+    message = str(error.orig)
+    return "already exists" in message or "database is locked" in message
+
+
+def alembic_config(connection: Connection) -> Config:
+    """Alembic set up in code (no alembic.ini needed at runtime): our migrations folder
+    inside the installed package, and the caller's connection (migrations/env.py)."""
+    config = Config()
+    config.set_main_option("script_location", str(files("eventer_mcp") / "migrations"))
+    config.attributes["connection"] = connection
+    return config
 
 
 @contextmanager

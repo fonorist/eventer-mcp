@@ -2,12 +2,12 @@
 
 import contextlib
 import threading
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine, text
 from sqlmodel import Session
 
-from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.db import session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Expense, Membership, Role
 from eventer_mcp.services import balances, events, expenses, invites, items, shopping
@@ -801,8 +801,8 @@ def test_expense_deleted_meanwhile_says_not_found(session: Session, party: Party
     ).expense
     connection = session.connection()
     for table in ("expenseshare", "expensesplit"):
-        connection.exec_driver_sql(f"DELETE FROM {table} WHERE expense_id = ?", (expense.id,))
-    connection.exec_driver_sql("DELETE FROM expense WHERE id = ?", (expense.id,))
+        connection.execute(text(f"DELETE FROM {table} WHERE expense_id = :id"), {"id": expense.id})
+    connection.execute(text("DELETE FROM expense WHERE id = :id"), {"id": expense.id})
 
     # Act + Assert
     with pytest.raises(NotFound, match="not found"):
@@ -812,7 +812,7 @@ def test_expense_deleted_meanwhile_says_not_found(session: Session, party: Party
 def test_item_deleted_meanwhile_says_not_found(session: Session, party: Party) -> None:
     # Arrange
     item = items.add_item(session, party["george"], party["event"], name="Cake").view.item
-    session.connection().exec_driver_sql("DELETE FROM item WHERE id = ?", (item.id,))
+    session.connection().execute(text("DELETE FROM item WHERE id = :id"), {"id": item.id})
 
     # Act + Assert
     with pytest.raises(NotFound, match="not found"):
@@ -947,7 +947,7 @@ def test_lowering_the_amount_lowers_a_removed_guests_share_too(
 
 
 def test_two_repayments_at_once_cant_overpay_a_removed_guest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R6: Dana is owed ₪300; Alex and Maya each pay her ₪200 at the same moment.
 
@@ -956,8 +956,7 @@ def test_two_repayments_at_once_cant_overpay_a_removed_guest(
     times out, and it then sees only ₪100 owed and is refused.
     """
     # Arrange - Dana paid ₪400 for 4 people (owed ₪300), then was removed
-    engine = make_engine(f"sqlite:///{(tmp_path / 'repay-race.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana, alex, maya = (
             create_user(s, n).user.id for n in ("George", "Dana", "Alex", "Maya")
@@ -1003,3 +1002,63 @@ def test_two_repayments_at_once_cant_overpay_a_removed_guest(
     with session_scope(engine) as s:
         dana_net = balances.net_of(s, event_id, dana)
     assert (sorted(results), dana_net) == (["ok", "refused"], 10000)
+
+
+def test_two_edits_of_one_expense_at_once_keep_its_shares_adding_up(
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLAN 6.1/6.3: Alex (who paid) fixes ₪100 to ₪300 while George (host) changes who
+    shares it - at the same moment. Both loaded the ₪100 version.
+
+    A barrier after loading makes both edits start from that copy. With the row lock
+    (expenses._lock: lock, THEN reload), the second waits for the first and works on
+    fresh rows. Without it, the share edit splits the OLD ₪100 while the expense now says
+    ₪300 - shares that don't add up. Only Postgres runs the two truly in parallel.
+    """
+    # Arrange - Alex paid ₪100 for George, Dana and himself
+    engine = race_engine
+    with session_scope(engine) as s:
+        george, dana, alex = (create_user(s, n).user.id for n in ("George", "Dana", "Alex"))
+        event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
+        for guest in (dana, alex):
+            s.add(Membership(event_id=event_id, user_id=guest, role=Role.GUEST))
+        s.flush()
+        expense_id = expenses.add_expense(
+            s, alex, event_id, amount="100", description="Ice"
+        ).expense.id
+
+    barrier = threading.Barrier(2, timeout=1)
+    real_get = expenses._get_expense  # pyright: ignore[reportPrivateUsage]
+
+    def load_then_wait(session: Session, actor_id: str, expense: str) -> tuple[Expense, Membership]:
+        loaded = real_get(session, actor_id, expense)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait()  # both edits hold the ₪100 copy here
+        return loaded
+
+    monkeypatch.setattr(expenses, "_get_expense", load_then_wait)
+    errors: list[str] = []
+
+    def edit(actor: str, change: dict[str, object]) -> None:
+        try:
+            with session_scope(engine) as s:
+                expenses.update_expense(s, actor, expense_id, **change)  # type: ignore[arg-type]
+        except Exception as error:  # noqa: BLE001 - collected, checked below
+            errors.append(type(error).__name__)
+
+    threads = [
+        threading.Thread(target=edit, args=(alex, {"amount": "300"})),
+        threading.Thread(target=edit, args=(george, {"split_among": [george, alex]})),
+    ]
+
+    # Act
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    # Assert - both edits landed, and the shares add up to the final amount
+    with session_scope(engine) as s:
+        view = expenses.list_expenses(s, george, event_id).expenses[0]
+        total = sum(share.amount_minor for share in view.shares)
+    assert (errors, view.expense.amount_minor, total) == ([], 30000, 30000)

@@ -13,6 +13,8 @@ George writes this code with you and must be able to explain every line in inter
 - `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
 - `uv run eventer-mcp run --transport stdio|http` — run server (http: 127.0.0.1:8000/mcp, bearer token required)
 - `uv run eventer-mcp user create --name <n>` / `user list` / `user rotate-token --id <usr_...>` — manage users (tokens printed once)
+- `uv run alembic revision --autogenerate -m "what changed"` — new migration after changing `models.py` (read the file it makes; the server applies it at startup)
+- Tests on Postgres too (Docker): `docker run -d --name eventer-pg -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:16`, then `EVENTER_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dev@localhost:5432/postgres uv run pytest` (it WIPES that database)
 - HTTP extras: `GET /health` (no auth); `POST /admin/users` with header `X-Admin-Key: $EVENTER_ADMIN_KEY`, body `{"name": "Dana"}` → `{user_id, name, token}` (endpoint off unless the key is set, ≥32 chars)
 
 ## SDK version — important
@@ -29,6 +31,9 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
 - Consumption labels live only in `labels.py` (enum + help text); add a label there and nowhere else.
 - Money splits use `algorithms/split.py` only (one rounding rule).
+- Every change to the tables in `models.py` needs a migration (`migrations/versions/`); `tests/unit/test_migrations.py` fails until there is one. A migration never imports from `models.py` (it must stay frozen).
+- Database differences: Postgres returns `SUM(...)` as a `Decimal` - wrap sums in `int(...)`. Write SQL with `text("... :name")` parameters, never a driver's own `?`.
+- Race tests take the `race_engine` fixture: they then run on a SQLite file AND on Postgres (CI), where requests really run in parallel.
 - Length limits live once in `models.py` (`NAME_MAX`, `DIETARY_MAX`, ...); services import them, never redefine them.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Non-members get "not found", not "forbidden".
