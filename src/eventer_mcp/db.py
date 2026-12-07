@@ -13,7 +13,7 @@ from typing import Any
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, event, inspect, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
@@ -25,9 +25,18 @@ BASELINE_REVISION = "0001"
 MIGRATION_LOCK_ID = 7_315_002
 
 
+def _with_our_driver(url: URL) -> URL:
+    """Hosts hand out Postgres URLs without a driver: Neon's "postgresql://...", or the
+    older "postgres://...". SQLAlchemy would then look for psycopg2, which we don't
+    install - so use our driver, psycopg 3. A URL that names a driver is left alone."""
+    if url.drivername in ("postgresql", "postgres"):
+        return url.set(drivername="postgresql+psycopg")
+    return url
+
+
 def make_engine(database_url: str) -> Engine:
     """Create an engine for SQLite (file or in-memory) or Postgres."""
-    url = make_url(database_url)
+    url = _with_our_driver(make_url(database_url))
     kwargs: dict[str, Any] = {}
 
     if url.get_backend_name() == "sqlite":

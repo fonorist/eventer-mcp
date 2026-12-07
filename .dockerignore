@@ -1,0 +1,10 @@
+# What `docker build` may see. An allow-list: everything is ignored except what the
+# Dockerfile copies - so .env (secrets), .venv, .git, local *.db files and tests can
+# never end up in the image by accident.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+**/__pycache__

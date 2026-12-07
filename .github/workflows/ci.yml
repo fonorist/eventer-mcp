@@ -62,3 +62,42 @@ jobs:
         run: uv sync --locked
       - name: Tests on Postgres
         run: uv run pytest
+
+  # The image the hosted server runs (Dockerfile), checked from the outside like a client
+  # would: build it, start it, run scripts/smoke_http.py against it (two users, one event).
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      # A throwaway key for this throwaway container - not a secret (the real one lives in
+      # Render's settings only).
+      EVENTER_ADMIN_KEY: ci-only-admin-key-0123456789abcdefgh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Build the image
+        run: docker build -t eventer-mcp .
+      - name: Start it
+        # -e NAME (no value) passes the job's EVENTER_ADMIN_KEY into the container.
+        run: >-
+          docker run -d --name eventer -p 8000:8000
+          -e EVENTER_ADMIN_KEY -e EVENTER_ALLOWED_HOSTS="localhost:*"
+          eventer-mcp
+      - name: Smoke test (waits for the server to come up)
+        run: |
+          uv sync --locked
+          uv run python scripts/smoke_http.py http://localhost:8000
+      - name: Docker says healthy
+        # The HEALTHCHECK in the Dockerfile runs every 30s; wait for its first verdict.
+        run: |
+          for i in $(seq 1 45); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' eventer)
+            echo "health: $status"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Server log
+        if: always()
+        run: docker logs eventer

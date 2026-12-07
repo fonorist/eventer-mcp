@@ -61,3 +61,24 @@ def test_session_rolls_back_on_error() -> None:
     # Assert
     with session_scope(engine) as s:
         assert s.connection().execute(text("SELECT count(*) FROM t")).scalar() == 0
+
+
+@pytest.mark.parametrize(
+    ("given", "used"),
+    [
+        # Neon's URL as copied from its dashboard: no driver named
+        ("postgresql://u:p@db.example.com/eventer?sslmode=require", "postgresql+psycopg"),
+        ("postgres://u:p@db.example.com/eventer", "postgresql+psycopg"),  # older spelling
+        ("postgresql+psycopg://u:p@db.example.com/eventer", "postgresql+psycopg"),
+        ("sqlite://", "sqlite"),
+    ],
+    ids=["neon", "postgres_scheme", "driver_named", "sqlite"],
+)
+def test_postgres_urls_use_psycopg_3(given: str, used: str) -> None:
+    """Pasting the host's URL as-is must work: without this, SQLAlchemy picks psycopg2,
+    which isn't installed, and the server dies at startup. (No connection is made.)"""
+    # Act
+    engine = make_engine(given)
+
+    # Assert
+    assert engine.url.drivername == used

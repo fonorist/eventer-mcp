@@ -15,6 +15,8 @@ George writes this code with you and must be able to explain every line in inter
 - `uv run eventer-mcp user create --name <n>` / `user list` / `user rotate-token --id <usr_...>` — manage users (tokens printed once)
 - `uv run alembic revision --autogenerate -m "what changed"` — new migration after changing `models.py` (read the file it makes; the server applies it at startup)
 - Tests on Postgres too (Docker): `docker run -d --name eventer-pg -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:16`, then `EVENTER_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dev@localhost:5432/postgres uv run pytest` (it WIPES that database)
+- The hosted image locally: `docker build -t eventer-mcp .` then `docker run --rm -p 8000:8000 -e EVENTER_ADMIN_KEY=<key> -e EVENTER_ALLOWED_HOSTS="localhost:*" eventer-mcp` (SQLite inside the container unless `-e DATABASE_URL=...`)
+- `EVENTER_ADMIN_KEY=<key> uv run python scripts/smoke_http.py <url>` — smoke test a RUNNING HTTP server (container or hosted): two new users edit one event (leaves `smoke-*` users behind)
 - HTTP extras: `GET /health` (no auth); `POST /admin/users` with header `X-Admin-Key: $EVENTER_ADMIN_KEY`, body `{"name": "Dana"}` → `{user_id, name, token}` (endpoint off unless the key is set, ≥32 chars)
 
 ## SDK version — important
@@ -33,6 +35,8 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Money splits use `algorithms/split.py` only (one rounding rule).
 - Every change to the tables in `models.py` needs a migration (`migrations/versions/`); `tests/unit/test_migrations.py` fails until there is one. A migration never imports from `models.py` (it must stay frozen).
 - Database differences: Postgres returns `SUM(...)` as a `Decimal` - wrap sums in `int(...)`. Write SQL with `text("... :name")` parameters, never a driver's own `?`.
+- The Docker image gets only what `.dockerignore` allows (an allow-list, so `.env` can never slip in). A new top-level file the app needs at runtime goes into `.dockerignore` AND the Dockerfile.
+- Database URLs: hosts' driverless `postgresql://` / `postgres://` URLs get psycopg 3 in `db.make_engine` - never add psycopg2.
 - Race tests take the `race_engine` fixture: they then run on a SQLite file AND on Postgres (CI), where requests really run in parallel.
 - Length limits live once in `models.py` (`NAME_MAX`, `DIETARY_MAX`, ...); services import them, never redefine them.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
