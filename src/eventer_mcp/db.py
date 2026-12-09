@@ -110,16 +110,46 @@ def init_db(engine: Engine) -> None:
     servers at once; a redeploy overlaps old and new): the second waits for the first's
     lock, then finds the migrations done (_lock_for_migrations).
     """
-    with engine.begin() as connection:
+    with engine.connect() as connection, _sqlite_migration_mode(connection), connection.begin():
         _lock_for_migrations(connection)
         config = alembic_config(connection)
         tables = set(inspect(connection).get_table_names())
         if "user" in tables and "alembic_version" not in tables:
-            # Made by create_all before migrations existed (up to task 6.2): if its tables
-            # ARE the first migration's, record that instead of creating them again.
+            # Made by create_all before migrations existed (up to task 6.2): if its
+            # tables ARE the first migration's, record that instead of creating them.
             _check_adoptable(connection, tables)
             command.stamp(config, BASELINE_REVISION)
         command.upgrade(config, "head")
+        _check_foreign_keys(connection)
+
+
+@contextmanager
+def _sqlite_migration_mode(connection: Connection) -> Iterator[None]:
+    """SQLite only: foreign keys OFF and a long lock wait while migrating - and both back
+    to normal afterwards, also after a failure (the connection returns to the pool, and
+    everyday queries need the checks on and the short wait).
+
+    Why off: to change a column, Alembic rebuilds the table on SQLite (copy, DROP the old
+    one, rename the copy). With foreign keys on, dropping a table other rows point at -
+    `user`, `event` - fails, so the server wouldn't start after such a migration. SQLite
+    ignores this switch inside a transaction, so it's flipped before BEGIN; the links are
+    checked once at the end instead (_check_foreign_keys).
+    """
+    if connection.dialect.name != "sqlite":
+        yield
+        return
+    _sqlite_pragmas(connection, foreign_keys="OFF", busy_timeout=SQLITE_MIGRATION_WAIT_MS)
+    try:
+        yield
+    finally:
+        _sqlite_pragmas(connection, foreign_keys="ON", busy_timeout=SQLITE_NORMAL_WAIT_MS)
+
+
+def _sqlite_pragmas(connection: Connection, *, foreign_keys: str, busy_timeout: int) -> None:
+    # Outside any transaction (SQLAlchemy's commit() here only closes its bookkeeping).
+    connection.exec_driver_sql(f"PRAGMA foreign_keys = {foreign_keys}")
+    connection.exec_driver_sql(f"PRAGMA busy_timeout = {busy_timeout}")
+    connection.commit()
 
 
 def _lock_for_migrations(connection: Connection) -> None:
@@ -132,10 +162,23 @@ def _lock_for_migrations(connection: Connection) -> None:
         # would be saved at once (a crash halfway = a half-migrated file) and two
         # processes could both find "no tables" and both create them. BEGIN IMMEDIATE
         # opens a real transaction (SQLite can undo CREATE/ALTER too) AND takes the file's
-        # write lock right now: a second process waits here, then sees the work done.
-        connection.exec_driver_sql(f"PRAGMA busy_timeout = {SQLITE_MIGRATION_WAIT_MS}")
+        # write lock right now: a second process waits here (up to
+        # SQLITE_MIGRATION_WAIT_MS, set by _sqlite_migration_mode), then sees the work done.
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        connection.exec_driver_sql(f"PRAGMA busy_timeout = {SQLITE_NORMAL_WAIT_MS}")
+
+
+def _check_foreign_keys(connection: Connection) -> None:
+    """SQLite migrates with foreign keys off: check every link once before committing.
+    A row pointing at nothing makes the whole migration roll back."""
+    if connection.dialect.name != "sqlite":
+        return  # Postgres checks every statement as it goes
+    broken = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    if broken:
+        tables = sorted({str(row[0]) for row in broken})
+        raise RuntimeError(
+            f"The migration left {len(broken)} broken foreign key link(s) in: "
+            f"{', '.join(tables)}. Nothing was changed; fix the migration."
+        )
 
 
 def _check_adoptable(connection: Connection, tables: set[str]) -> None:

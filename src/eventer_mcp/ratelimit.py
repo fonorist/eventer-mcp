@@ -28,9 +28,15 @@ class Attempt:
 
     wait: int
     _forget: Callable[[], None] = field(default=lambda: None, repr=False)
+    _taken_back: bool = field(default=False, repr=False)
 
     def succeeded(self) -> None:
-        """Not a failure after all (e.g. a real invite code): stop counting it."""
+        """Not a failure after all (e.g. a real invite code): stop counting it.
+        Only the first call counts: tries made at the same instant look alike, so a
+        second call could otherwise take back someone else's real failure."""
+        if self._taken_back:
+            return
+        self._taken_back = True
         self._forget()
 
 

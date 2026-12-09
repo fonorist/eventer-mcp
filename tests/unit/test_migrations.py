@@ -5,19 +5,22 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from pytest_check import check
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Connection, Engine, inspect, text
 from sqlalchemy.engine import make_url
-from sqlmodel import Session, SQLModel, select
+from sqlmodel import Session, SQLModel, col, select
 
-from eventer_mcp import cli
+from eventer_mcp import cli, db
 from eventer_mcp.db import (
     BASELINE_REVISION,
     alembic_config,
@@ -27,7 +30,8 @@ from eventer_mcp.db import (
     session_scope,
 )
 from eventer_mcp.errors import DatabaseTooOld
-from eventer_mcp.models import User
+from eventer_mcp.models import Membership, User
+from eventer_mcp.services.events import create_event
 from eventer_mcp.services.users import create_user
 
 OUR_TABLES = sorted(table.name for table in SQLModel.metadata.sorted_tables)
@@ -140,6 +144,113 @@ def test_a_migration_that_fails_halfway_leaves_the_sqlite_file_as_it_was(
 
     # Assert - nothing of it was kept
     assert inspect(engine).get_table_names() == []
+
+
+def _with_party(tmp_path: Path) -> Engine:
+    """A migrated SQLite FILE holding data that points at `user`: George hosts a party
+    (his membership row points at his user row)."""
+    engine = make_engine(f"sqlite:///{(tmp_path / 'party.db').as_posix()}")
+    init_db(engine)
+    with session_scope(engine) as session:
+        george = create_user(session, "George").user.id
+        create_event(session, george, title="NYE", event_date="2026-12-31")
+    return engine
+
+
+def _members(engine: Engine) -> list[str]:
+    """Names of the people with a membership that points at a real user."""
+    with Session(engine) as session:
+        query = select(User.display_name).join(Membership, col(Membership.user_id) == User.id)
+        return list(session.exec(query).all())
+
+
+def _then(monkeypatch: pytest.MonkeyPatch, extra_step: Callable[[Connection], object]) -> None:
+    """Make the next init_db run `extra_step` like a new migration would (after the real
+    upgrade, on the migration's own connection and transaction)."""
+    real_upgrade = command.upgrade
+
+    def upgrade_then_extra_step(config: Config, revision: str) -> None:
+        real_upgrade(config, revision)
+        extra_step(config.attributes["connection"])
+
+    monkeypatch.setattr(command, "upgrade", upgrade_then_extra_step)
+
+
+def _rebuild_user_table(connection: Connection) -> None:
+    """What Alembic does on SQLite to change a column (render_as_batch): copy the table,
+    DROP the old one, rename the copy - here forced for `user`, which others point at."""
+    operations = Operations(MigrationContext.configure(connection))
+    with operations.batch_alter_table("user", recreate="always") as batch:
+        batch.alter_column("display_name", existing_type=sa.String(60), nullable=False)
+
+
+def test_a_migration_can_rebuild_a_table_others_point_at_on_a_file_with_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of 6.6: with foreign keys ON, dropping the old `user` table during a batch
+    rebuild fails ("FOREIGN KEY constraint failed") - the server wouldn't start after the
+    next migration. They're switched off for the migration (SQLite only)."""
+    # Arrange
+    engine = _with_party(tmp_path)
+    _then(monkeypatch, _rebuild_user_table)
+
+    # Act
+    init_db(engine)
+
+    # Assert - the data survived the rebuild
+    assert _members(engine) == ["George"]
+
+
+def test_a_migration_that_leaves_a_broken_link_is_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foreign keys are off while migrating, so they're checked once at the end: a row
+    pointing at nothing makes the whole migration roll back."""
+    # Arrange - a "migration" that leaves a membership of a user who doesn't exist
+    engine = _with_party(tmp_path)
+    _then(
+        monkeypatch,
+        lambda connection: connection.exec_driver_sql(
+            "UPDATE membership SET user_id = 'usr_nobody'"
+        ),
+    )
+
+    # Act
+    with pytest.raises(RuntimeError, match="foreign key"):
+        init_db(engine)
+
+    # Assert - undone: the membership still points at George
+    assert _members(engine) == ["George"]
+
+
+@pytest.mark.parametrize("migration_fails", [False, True], ids=["after_success", "after_failure"])
+def test_the_connection_is_back_to_normal_after_migrating(
+    migration_fails: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The migration connection goes back to the pool: foreign keys must be ON again and
+    the lock wait back to 5 s - also when the migration failed."""
+    # Arrange - in-memory SQLite: one shared connection, so we see the very same one
+    engine = make_engine("sqlite://")
+    if migration_fails:
+
+        def crash(_config: Config, _revision: str) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(command, "upgrade", crash)
+
+    # Act
+    try:
+        init_db(engine)
+    except RuntimeError:
+        assert migration_fails
+    with engine.connect() as connection:
+        settings = (
+            connection.exec_driver_sql("PRAGMA foreign_keys").scalar(),
+            connection.exec_driver_sql("PRAGMA busy_timeout").scalar(),
+        )
+
+    # Assert
+    assert settings == (1, db.SQLITE_NORMAL_WAIT_MS)
 
 
 _START_TOGETHER = """

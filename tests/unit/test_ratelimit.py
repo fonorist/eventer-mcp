@@ -129,3 +129,22 @@ def test_tries_sent_at_the_same_moment_cannot_all_slip_under_the_limit() -> None
 
     # Assert
     assert sum(1 for wait in waits if wait == 0) == 10
+
+
+def test_calling_succeeded_twice_never_takes_back_someone_elses_try() -> None:
+    """Review of 6.6: tries with the same timestamp are common (Windows' clock ticks every
+    ~15 ms); a second succeeded() must not remove a different, real failure."""
+    # Arrange - 3 allowed, all at the same instant: one real code, then a wrong one
+    limiter = FailureLimiter(3, window_seconds=60, clock=FakeClock())
+    real = limiter.attempt("dana")
+    limiter.attempt("dana")  # a wrong code: stays counted
+    real.succeeded()
+    real.succeeded()  # by mistake, again
+
+    # Act - two more wrong codes reach the limit of 3, so the next try must wait
+    limiter.attempt("dana")
+    limiter.attempt("dana")
+    after = limiter.attempt("dana")
+
+    # Assert
+    assert after.wait > 0
