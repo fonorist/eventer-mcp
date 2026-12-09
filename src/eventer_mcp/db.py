@@ -4,6 +4,7 @@
 - session = one unit of work; changes are saved together on commit, or not at all
 """
 
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.resources import files
@@ -14,9 +15,10 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, event, inspect, text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
+
+from eventer_mcp.errors import DatabaseTooOld
 
 # The first migration (migrations/versions/0001_initial_tables.py) = the schema that
 # create_all made before migrations existed.
@@ -69,53 +71,108 @@ def make_engine(database_url: str) -> Engine:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             if is_sqlite_file:
-                # WAL ("write-ahead log"): readers no longer wait while someone writes.
-                # Matters once several users hit one SQLite file (hosted fallback plan).
-                # Writers still queue; Python's driver waits up to 5 s for the lock
-                # before "database is locked".
-                cursor.execute("PRAGMA journal_mode=WAL")
+                _use_wal(cursor)
             cursor.close()
 
     return engine
+
+
+def _use_wal(cursor: Any) -> None:
+    """Switch a SQLite file to WAL ("write-ahead log"): readers no longer wait while
+    someone writes. Writers still queue (Python's driver waits up to 5 s for the lock).
+
+    WAL is stored in the file, so this only really changes something once. That first
+    switch needs the file to itself: when another process is already writing (Claude
+    Desktop starts 4 servers at once on a new file), SQLite answers "database is locked"
+    at once instead of waiting. WAL is only about speed, so carry on without it - the
+    next connection switches the file over.
+    """
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError as error:
+        if "locked" not in str(error):
+            raise
+
+
+# SQLite waits this long (ms) for another process's migration to finish before giving up.
+SQLITE_MIGRATION_WAIT_MS = 60_000
+# ...and afterwards the connection goes back to the driver's usual wait (Python's sqlite3
+# default timeout, 5 s), so everyday queries don't hang for a minute on a stuck lock.
+SQLITE_NORMAL_WAIT_MS = 5_000
 
 
 def init_db(engine: Engine) -> None:
     """Bring the tables up to date: run every Alembic migration not applied yet.
 
     Called at every startup (CLI, server); when nothing is new it only reads one row.
-    Two processes may start at the same moment (Claude Desktop launches several
-    eventer servers at once; a redeploy overlaps old and new) - see _migrate_once.
+    Everything happens in ONE transaction: a crash halfway leaves the database as it was.
+    Two processes may start at the same moment (Claude Desktop launches several eventer
+    servers at once; a redeploy overlaps old and new): the second waits for the first's
+    lock, then finds the migrations done (_lock_for_migrations).
     """
-    try:
-        _migrate_once(engine)
-    except OperationalError as error:
-        # SQLite only (Postgres waits on the lock instead): the other process created
-        # the tables between our check and our CREATE. It has finished or holds the
-        # write lock now, so a second pass finds the database up to date (or waits).
-        if engine.dialect.name != "sqlite" or not _lost_a_race(error):
-            raise
-        _migrate_once(engine)
-
-
-def _migrate_once(engine: Engine) -> None:
-    """One transaction: lock (Postgres), adopt an old database, then upgrade."""
     with engine.begin() as connection:
-        if connection.dialect.name == "postgresql":
-            # Held until this transaction ends: a second server waits here, then sees
-            # the migrations already done.
-            connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID})
+        _lock_for_migrations(connection)
         config = alembic_config(connection)
         tables = set(inspect(connection).get_table_names())
         if "user" in tables and "alembic_version" not in tables:
-            # Made by create_all before migrations existed (up to task 6.2): its tables
-            # ARE the first migration, so record that instead of creating them again.
+            # Made by create_all before migrations existed (up to task 6.2): if its tables
+            # ARE the first migration's, record that instead of creating them again.
+            _check_adoptable(connection, tables)
             command.stamp(config, BASELINE_REVISION)
         command.upgrade(config, "head")
 
 
-def _lost_a_race(error: OperationalError) -> bool:
-    message = str(error.orig)
-    return "already exists" in message or "database is locked" in message
+def _lock_for_migrations(connection: Connection) -> None:
+    """Make this transaction the only one migrating, until it ends."""
+    if connection.dialect.name == "postgresql":
+        # An advisory lock held until the transaction ends: a second server waits here.
+        connection.execute(text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID})
+    elif connection.dialect.name == "sqlite":
+        # Python's sqlite3 driver starts no transaction before CREATE / ALTER, so each one
+        # would be saved at once (a crash halfway = a half-migrated file) and two
+        # processes could both find "no tables" and both create them. BEGIN IMMEDIATE
+        # opens a real transaction (SQLite can undo CREATE/ALTER too) AND takes the file's
+        # write lock right now: a second process waits here, then sees the work done.
+        connection.exec_driver_sql(f"PRAGMA busy_timeout = {SQLITE_MIGRATION_WAIT_MS}")
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        connection.exec_driver_sql(f"PRAGMA busy_timeout = {SQLITE_NORMAL_WAIT_MS}")
+
+
+def _check_adoptable(connection: Connection, tables: set[str]) -> None:
+    """Refuse to adopt a pre-migration database that isn't the first migration's schema.
+
+    create_all never adds columns to tables that already exist, so a database made by an
+    older version can lack columns added later; marked "up to date", it would crash at
+    the first query that needs them. Compared with what migration 0001 builds - NOT with
+    today's models, which move on with every new migration.
+    """
+    inspector = inspect(connection)
+    missing: list[str] = []
+    for table, columns in sorted(_baseline_columns().items()):
+        if table not in tables:
+            missing.append(f"table {table}")
+            continue
+        have = {column["name"] for column in inspector.get_columns(table)}
+        missing += [f"{table}.{name}" for name in sorted(columns - have)]
+    if missing:
+        raise DatabaseTooOld(
+            "This database was made by an older eventer-mcp, before migrations existed, and it "
+            f"lacks: {', '.join(missing)}. It can't be upgraded automatically. Keep a copy, then "
+            "start with a fresh database (move the file away, or point DATABASE_URL elsewhere)."
+        )
+
+
+def _baseline_columns() -> dict[str, set[str]]:
+    """Every table and its columns as migration 0001 creates them - found by running it on
+    a throwaway in-memory database (only when adopting, so rarely)."""
+    with make_engine("sqlite://").begin() as connection:
+        command.upgrade(alembic_config(connection), BASELINE_REVISION)
+        inspector = inspect(connection)
+        return {
+            table: {column["name"] for column in inspector.get_columns(table)}
+            for table in inspector.get_table_names()
+            if table != "alembic_version"
+        }
 
 
 class MigrationOptions(TypedDict):

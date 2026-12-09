@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from eventer_mcp import __version__
+from eventer_mcp.errors import DatabaseTooOld  # no dependencies: --help stays light
 
 if TYPE_CHECKING:  # only for type hints: keeps `--help` from loading SQLAlchemy
     from sqlalchemy import Engine
@@ -48,6 +49,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     pyproject.toml maps the `eventer-mcp` command to this function ([project.scripts]).
     """
     args = build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except DatabaseTooOld as error:  # an old database that can't be adopted (db.init_db)
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    """Run the chosen command (main() turns startup errors into one "Error:" line)."""
     # No subcommand given -> behave like `run`, so the Claude Desktop config stays short.
     command = args.command or "run"
     transport = getattr(args, "transport", "stdio")

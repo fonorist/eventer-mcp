@@ -1,20 +1,23 @@
 """Alembic migrations (db.init_db): they build exactly the models' tables, adopt a
 database made before migrations existed, and survive two servers starting at once."""
 
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from pytest_check import check
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, SQLModel, select
 
-from eventer_mcp import db
+from eventer_mcp import cli
 from eventer_mcp.db import (
     BASELINE_REVISION,
     alembic_config,
@@ -23,6 +26,7 @@ from eventer_mcp.db import (
     migration_options,
     session_scope,
 )
+from eventer_mcp.errors import DatabaseTooOld
 from eventer_mcp.models import User
 from eventer_mcp.services.users import create_user
 
@@ -116,46 +120,124 @@ def test_migrations_can_be_undone_and_redone() -> None:
         assert sorted(inspect(engine).get_table_names()) == sorted([*OUR_TABLES, "alembic_version"])
 
 
-def _lost_race() -> OperationalError:
-    return OperationalError("CREATE TABLE user", {}, Exception('table "user" already exists'))
-
-
-def test_sqlite_retries_once_when_another_process_created_the_tables(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_migration_that_fails_halfway_leaves_the_sqlite_file_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Claude Desktop starts several eventer servers at once on one SQLite file: the
-    one that loses the race migrates again and finds everything done."""
-    # Arrange
-    calls: list[str] = []
+    """Python's sqlite3 saves each CREATE at once unless a transaction is open: without
+    db._lock_for_migrations' BEGIN, a crash halfway would leave half the tables behind."""
+    # Arrange - a "migration" that creates a table, then crashes
+    engine = make_engine(f"sqlite:///{(tmp_path / 'new.db').as_posix()}")
 
-    def lose_the_first_time(engine: Engine) -> None:
-        calls.append("migrate")
-        if len(calls) == 1:
-            raise _lost_race()
+    def create_then_crash(config: Config, revision: str) -> None:  # noqa: ARG001
+        config.attributes["connection"].exec_driver_sql("CREATE TABLE half_done (x INTEGER)")
+        raise RuntimeError("power cut")
 
-    monkeypatch.setattr(db, "_migrate_once", lose_the_first_time)
+    monkeypatch.setattr(command, "upgrade", create_then_crash)
 
     # Act
-    init_db(make_engine("sqlite://"))
+    with pytest.raises(RuntimeError, match="power cut"):
+        init_db(engine)
+
+    # Assert - nothing of it was kept
+    assert inspect(engine).get_table_names() == []
+
+
+_START_TOGETHER = """
+import sys, time
+from alembic import command
+from eventer_mcp.db import init_db, make_engine
+
+url, start_at = sys.argv[1], float(sys.argv[2])
+real_upgrade = command.upgrade
+
+def slow_upgrade(config, revision):
+    # Widen the race on purpose: everyone has looked ("no tables yet") before anyone
+    # creates them. Without the lock, the later ones fail with "already exists".
+    time.sleep(0.5)
+    real_upgrade(config, revision)
+
+command.upgrade = slow_upgrade
+time.sleep(max(0.0, start_at - time.time()))  # all processes start at the same moment
+init_db(make_engine(url))
+"""
+
+
+def test_several_processes_migrating_one_new_sqlite_file_at_once_all_succeed(
+    tmp_path: Path,
+) -> None:
+    """Claude Desktop starts 4 eventer servers at once on one SQLite file - real processes
+    here, not threads: each waits for the file's write lock, then finds the work done."""
+    # Arrange
+    db_url = f"sqlite:///{(tmp_path / 'shared.db').as_posix()}"
+    start_at = time.time() + 2.0  # time for all of them to start Python and import
+
+    # Act
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", _START_TOGETHER, db_url, str(start_at)],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(4)
+    ]
+    results = [(p.wait(timeout=120), p.stderr.read() if p.stderr else "") for p in processes]
+
+    # Assert - every one started fine, and the file is migrated exactly once
+    with check:
+        assert [code for code, _ in results] == [0, 0, 0, 0], [err for _, err in results]
+    with check:
+        assert _revision(make_engine(db_url)) == BASELINE_REVISION
+
+
+@pytest.mark.parametrize(
+    ("make_it_old", "reported"),
+    [
+        ("ALTER TABLE membership DROP COLUMN excludes", "lacks: membership.excludes."),
+        ("DROP TABLE santapair", "lacks: table santapair."),
+    ],
+    ids=["missing_column", "missing_table"],
+)
+def test_an_old_database_missing_something_is_refused_and_left_alone(
+    tmp_path: Path, make_it_old: str, reported: str
+) -> None:
+    """create_all never adds columns to existing tables: a database from before some
+    column existed must not be marked "up to date" (it would crash at the first query)."""
+    # Arrange - an old-style database that lacks part of migration 0001's schema
+    engine = make_engine(f"sqlite:///{(tmp_path / 'older.db').as_posix()}")
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(make_it_old)
+
+    # Act
+    with pytest.raises(DatabaseTooOld) as refused:
+        init_db(engine)
+
+    # Assert - says exactly what's missing, and nothing was stamped
+    with check:
+        assert reported in str(refused.value)
+    with check:
+        assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_the_cli_says_so_instead_of_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange - the same too-old database behind DATABASE_URL
+    db_file = tmp_path / "older.db"
+    engine = make_engine(f"sqlite:///{db_file.as_posix()}")
+    SQLModel.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE membership DROP COLUMN excludes")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+
+    # Act
+    exit_code = cli.main(["user", "create", "--name", "Dana"])
 
     # Assert
-    assert calls == ["migrate", "migrate"]
-
-
-def test_other_database_errors_are_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange
-    calls: list[str] = []
-
-    def broken(engine: Engine) -> None:
-        calls.append("migrate")
-        raise OperationalError("SELECT 1", {}, Exception("disk I/O error"))
-
-    monkeypatch.setattr(db, "_migrate_once", broken)
-
-    # Act + Assert
-    with pytest.raises(OperationalError, match="disk I/O error"):
-        init_db(make_engine("sqlite://"))
-    assert calls == ["migrate"]
+    with check:
+        assert exit_code == 2
+    with check:
+        assert capsys.readouterr().err.startswith("Error: This database was made by an older")
 
 
 def test_two_servers_migrating_an_empty_postgres_at_once_both_succeed(postgres: Engine) -> None:

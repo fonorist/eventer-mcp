@@ -401,7 +401,7 @@ def test_one_persons_wrong_codes_do_not_block_another(
     george, dana, alex = new_user("George"), new_user("Dana"), new_user("Alex")
     code = invites.create_invite(session, george, new_event(george)).invite.code
     for _ in range(invites.WRONG_CODES_PER_HOUR):
-        fresh_limit.record_failure(dana)
+        fresh_limit.attempt(dana)
 
     # Act
     result = invites.join_event(session, alex, code)
