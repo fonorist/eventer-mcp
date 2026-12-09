@@ -43,7 +43,7 @@ from eventer_mcp.models import (
     utcnow,
 )
 from eventer_mcp.money import AmountInput, parse_amount
-from eventer_mcp.services._perms import require_member
+from eventer_mcp.services._perms import lock_membership, require_member
 from eventer_mcp.services._validate import clean_optional_text, clean_text
 
 MAX_QUANTITY = 1000
@@ -324,6 +324,10 @@ def claim_item(
     if quantity is not None:
         _check_quantity(quantity, allow_zero=True)
 
+    # 0. still a member? Checked again UNDER a lock: the host may be removing me right
+    #    now, and a claim written after the removal dropped my claims would stay behind.
+    if not lock_membership(session, item.event_id, actor_id):
+        raise NotFound(f"Item '{item_id}' not found. Use shopping_list to see item ids.")
     _lock(session, item)  # 1. lock + fresh item ...
     if item.done_at is not None:
         raise Conflict(

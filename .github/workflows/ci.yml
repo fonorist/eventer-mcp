@@ -34,3 +34,72 @@ jobs:
       - name: Coverage of services + algorithms (fails under 80%)
         # The whole-package average above could hide weak services; check them on their own.
         run: uv run coverage report --include="*/services/*,*/algorithms/*" --fail-under=80
+
+  # The same tests on Postgres - the database we host on (Neon). A real Postgres runs next
+  # to the job ("service container"). conftest.py builds its tables with the real
+  # migrations, and the race tests run here for real: SQLite lets one writer in at a time.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eventer_test
+        ports: ["5432:5432"]
+        # Wait until Postgres accepts connections before the steps start.
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      EVENTER_TEST_POSTGRES_URL: postgresql+psycopg://postgres:postgres@localhost:5432/eventer_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --locked
+      - name: Tests on Postgres
+        run: uv run pytest
+
+  # The image the hosted server runs (Dockerfile), checked from the outside like a client
+  # would: build it, start it, run scripts/smoke_http.py against it (two users, one event).
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      # A throwaway key for this throwaway container - not a secret (the real one lives in
+      # Render's settings only).
+      EVENTER_ADMIN_KEY: ci-only-admin-key-0123456789abcdefgh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: Build the image
+        run: docker build -t eventer-mcp .
+      - name: Start it
+        # -e NAME (no value) passes the job's EVENTER_ADMIN_KEY into the container. SQLite
+        # inside the throwaway container, named on purpose (the server refuses to guess).
+        run: >-
+          docker run -d --name eventer -p 8000:8000
+          -e EVENTER_ADMIN_KEY -e EVENTER_ALLOWED_HOSTS="localhost:*"
+          -e DATABASE_URL=sqlite:////home/eventer/eventer.db
+          eventer-mcp
+      - name: Smoke test (waits for the server to come up)
+        run: |
+          uv sync --locked
+          uv run python scripts/smoke_http.py http://localhost:8000
+      - name: Docker says healthy
+        # The HEALTHCHECK in the Dockerfile runs every 30s; wait for its first verdict.
+        run: |
+          for i in $(seq 1 45); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' eventer)
+            echo "health: $status"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Server log
+        if: always()
+        run: docker logs eventer

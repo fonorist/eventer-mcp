@@ -7,8 +7,9 @@ from sqlalchemy import or_, update
 from sqlmodel import Session, col, select
 
 from eventer_mcp import ids, labels
-from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
+from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound, RateLimited
 from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
+from eventer_mcp.ratelimit import FailureLimiter
 from eventer_mcp.services._perms import get_membership, require_host
 from eventer_mcp.services._validate import clean_optional_text
 
@@ -102,6 +103,11 @@ def create_invite(
     return CreatedInvite(invite=invite, event_title=event.title)
 
 
+# Wrong invite codes per user: 10 an hour, then wait (see ratelimit.py for why in memory).
+WRONG_CODES_PER_HOUR = 10
+wrong_codes = FailureLimiter(WRONG_CODES_PER_HOUR, window_seconds=3600)
+
+
 def join_event(
     session: Session,
     actor_id: str,
@@ -113,14 +119,26 @@ def join_event(
     """Join the event behind `invite_code` as a guest.
 
     Order of checks matters:
-    1. unknown code             -> NotFound
+    0. too many wrong codes     -> RateLimited "try again in N minutes" (nothing else checked)
+    1. unknown code             -> NotFound, and it counts as a wrong code
     2. removed by the host      -> Forbidden (removal is final in v1)
     3. already a member         -> harmless: no use spent, even if the code expired/is full
     4. expired / used up        -> Conflict
     """
+    wait = wrong_codes.retry_after(actor_id)
+    if wait:
+        minutes = -(-wait // 60)  # round up: "1 minute", never "0 minutes"
+        raise RateLimited(
+            f"Too many wrong invite codes. Try again in {minutes} minute(s), "
+            "and check the code with the host first."
+        )
     code = ids.normalize_invite_code(invite_code)
     invite = session.get(Invite, code)
     if invite is None:
+        # Only UNKNOWN codes count: an expired or used-up code is a real one, not a guess.
+        # A successful join doesn't reset the count (else re-joining an event you're
+        # already in would let you guess forever).
+        wrong_codes.record_failure(actor_id)
         raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
 
     event = session.get(Event, invite.event_id)

@@ -5,13 +5,13 @@ invite expiry vs event moves, estimate after closing, removing guests, safe retr
 """
 
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 from sqlmodel import Session, select
 
-from eventer_mcp.db import init_db, make_engine, session_scope
-from eventer_mcp.errors import Conflict
+from eventer_mcp.db import session_scope
+from eventer_mcp.errors import Conflict, NotFound
 from eventer_mcp.models import Claim, Invite, Item, Membership, Role, utcnow
 from eventer_mcp.services import invites, items, shopping
 from eventer_mcp.services.events import create_event, update_event
@@ -21,12 +21,13 @@ from eventer_mcp.services.users import create_user
 from .helpers import AddGuest, NewUser, Party
 
 
-def test_claim_sees_a_quantity_change_committed_after_it_loaded_the_item(tmp_path: Path) -> None:
+def test_claim_sees_a_quantity_change_committed_after_it_loaded_the_item(
+    race_engine: Engine,
+) -> None:
     """Bug 1: the claim loaded Wine x3, the host lowered it to 1 and committed, then the
     claim went on with its stale '3' and claimed 3 of 1."""
     # Arrange
-    engine = make_engine(f"sqlite:///{(tmp_path / 'stale.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana = (create_user(s, n).user.id for n in ("George", "Dana"))
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
@@ -261,3 +262,39 @@ def test_dropping_a_claim_i_never_had_says_so(session: Session, party: Party) ->
 
     # Assert - harmless, and the caller can tell nothing changed
     assert (outcome.my_quantity, outcome.had_claim) == (0, False)
+
+
+def test_claim_made_while_the_guest_is_being_removed_leaves_nothing_behind(
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Race (PLAN 6.1): Dana's claim checked "is Dana a member?", then the host removed
+    her (dropping her claims) and committed, then the claim was written - a claim by
+    someone no longer in the event. The claim must re-check membership under a lock."""
+    # Arrange - real database file, two sessions, like two requests at once
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
+    with session_scope(engine) as s:
+        george, dana = (create_user(s, n).user.id for n in ("George", "Dana"))
+        event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
+        s.add(Membership(event_id=event_id, user_id=dana, role=Role.GUEST))
+        item_id = items.add_item(s, george, event_id, name="Wine", quantity=2).view.item.id
+
+    real_get_item = items._get_item  # pyright: ignore[reportPrivateUsage]
+
+    def removed_right_after_the_check(
+        session: Session, actor_id: str, item: str
+    ) -> tuple[Item, Membership]:
+        found = real_get_item(session, actor_id, item)  # Dana passes the membership check...
+        with session_scope(engine) as host_session:  # ...then the host removes her
+            remove_guest(host_session, george, event_id, dana)
+        return found
+
+    monkeypatch.setattr(items, "_get_item", removed_right_after_the_check)
+
+    # Act + Assert - the claim notices she's gone
+    with Session(engine) as dana_session, pytest.raises(NotFound):
+        items.claim_item(dana_session, dana, item_id, 1)
+        dana_session.commit()
+
+    # Assert - and no claim of hers was left behind
+    with Session(engine) as check_session:
+        assert check_session.exec(select(Claim).where(Claim.user_id == dana)).all() == []

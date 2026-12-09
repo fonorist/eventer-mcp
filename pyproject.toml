@@ -10,8 +10,11 @@ authors = [{ name = "George" }]
 requires-python = ">=3.12"
 # Runtime dependencies. `<3` = don't jump to a future major version that may break us.
 dependencies = [
+    "alembic>=1.16,<2",
     "mcp[cli]>=2.3,<3",
+    "psycopg[binary]>=3.2,<4",
     "sqlmodel>=0.0.50",
+    "uvicorn>=0.54,<1",  # serves HTTP mode (eventer-mcp run --transport http)
 ]
 
 # Creates the `eventer-mcp` command, which calls main() in src/eventer_mcp/cli.py.
@@ -51,6 +54,9 @@ addopts = "-ra --strict-markers"
 [tool.coverage.run]
 source = ["eventer_mcp"]
 branch = true
+# Alembic loads migration scripts under its own module names, so coverage can't map
+# them back here (they'd show 0%). They're tested by tests/unit/test_migrations.py.
+omit = ["*/eventer_mcp/migrations/*"]
 
 # Dev-only tools: installed for development and CI, NOT for people who install the package.
 [dependency-groups]

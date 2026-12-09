@@ -2,8 +2,8 @@
 
 > Starting point for any agent (Claude Code etc.) picking up Project 1.
 > Read this file, `PLAN.md` (architecture, setup, step-by-step tasks) and `PROJECT_MEMORY.md` first. Keep replies to George short.
-> Status (2026-12-06): M0–M4 merged. M5 in review on `m5-polish`: resources, prompt, tool review, and the full Claude Desktop run (5.3: all 6 scenarios + bonus passed from a fresh DB) done; review round 1 fixed (overview.py read model, one status list, notes quoted, URL password hidden). Merge left; next M6 (hosting).
-> Target ship date: ~2026-12-17 (evenings, ~2.5 h).
+> Status (2026-12-06): M0–M5 merged (M5: resources, prompt, tool review, full Claude Desktop run - all 6 scenarios passed from a fresh DB; 2 review rounds). M6 (hosting) on `m6-hosting`: 6.0 ✅ Render free + Neon free; 6.1 ✅ HTTP mode (bearer tokens, 401, allowed hosts, rotate-token, invite-code limit); next 6.2 admin endpoint.
+> Target ship date: ~2026-12-25 (evenings, ~2.5 h; since 2026-12-07 in parallel with Project 2 - see PLAN M6/M7).
 
 ---
 
@@ -13,7 +13,7 @@ George (full-stack dev, strongest in Java/C++/Python backend) is building a 6-mo
 **Full-Stack AI Engineer** (Claude API, agents, MCP). Project 1 must prove he can design, test, host and publish a
 real MCP server, not a toy wrapper.
 
-It also has a second job: **it becomes the tool layer for Project 2** — a web-based "event agent" used by real guests
+It also has a second job: **it becomes the tool layer for Project 2** — a Telegram "event agent" used by real guests
 at George's New Year party (Dec 31, 2026). Project 2's backend is the **primary consumer** of this server; recruiters
 trying it in Claude Desktop are secondary. Guests never call the MCP server directly. So: design it as a reusable backend, not a demo.
 
@@ -241,7 +241,7 @@ See `PLAN.md` §1.5. Repo/package name: `eventer-mcp` (import name `eventer_mcp`
 
 Milestones M0–M7 with step-by-step tasks and done-checks: `PLAN.md` §3.
 M0 setup (→Nov 25) · M1 events/identity/invites (→Nov 28) · M2 items (→Dec 1) · M3 Santa (→Dec 4) ·
-M4 expenses (→Dec 8) · M5 Claude polish (→Dec 10) · M6 hosting (→Dec 13) · M7 ship (→Dec 15).
+M4 expenses (→Dec 8) · M5 Claude polish (→Dec 10) · M6 hosting (→Dec 14) · M7 ship (→Dec 24–25, after P2's launch).
 
 If behind schedule, cut in this order: OAuth stretch → resources/prompt polish → Postgres (stay on SQLite on a volume).
 Never cut tests for Santa privacy or settle-up.
@@ -257,15 +257,19 @@ Never cut tests for Santa privacy or settle-up.
 
 ## 15. How Project 2 will use this
 
-Project 2 (web event agent, Dec 16–31) runs Claude via the API with this server as its tool layer — through the
-Messages API MCP connector against the hosted URL, using each guest's own token. Keep the service layer
-importable and the tool descriptions model-friendly; Project 2's eval suite will exercise these same tools.
+Project 2 (`eventer-agent`, a Telegram bot, built Dec 8–20 in parallel, party Dec 31) runs Claude via the API with
+this server as its tool layer, calling it over HTTP with each guest's own token (created through the admin endpoint,
+6.2). Its plan (`project-2/PLAN.md`, draft) uses its own agent loop + MCP client rather than the Messages API MCP
+connector, so it also works against a local server and can filter tools per chat. Keep the tool descriptions
+model-friendly and the hints (read-only / destructive) right: Project 2 uses them to decide what needs a confirm
+button. Its eval suite will exercise these same tools.
 
 ## 16. Open questions
 
 Resolved 2026-11-23: name = `eventer-mcp`; code on George's Windows PC (`D:\projects\eventer-mcp`) + GitHub,
 George implements with Claude Code; users via CLI/admin endpoint only; dev OS = Windows.
-Still open: hosting (Railway vs Render+Supabase) — decide at task 6.0.
+Resolved 2026-12-06 (task 6.0): hosting = Render free web service + Neon free Postgres; Render Starter ($7/month) only if the
+~1 min wake-up after 15 idle minutes is still annoying with a wake-up call from Project 2.
 
 ## 17. Working agreements for agents
 

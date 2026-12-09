@@ -1,13 +1,16 @@
 import pytest
+from pytest_check import check
 from sqlmodel import Session, select
 
-from eventer_mcp.errors import InvalidInput
+from eventer_mcp.errors import InvalidInput, NotFound
 from eventer_mcp.models import User
 from eventer_mcp.services.users import (
     LOCAL_USER_NAME,
     create_user,
     find_user_by_token,
     get_or_create_local_user,
+    list_users,
+    rotate_token,
 )
 from eventer_mcp.tokens import hash_token
 
@@ -84,3 +87,37 @@ def test_local_user_is_separate_from_normal_users(session: Session) -> None:
     # Assert
     assert local.id != dana.user.id
     assert dana.user.is_local is False
+
+
+def test_rotate_token_kills_the_old_token(session: Session) -> None:
+    # Arrange
+    old = create_user(session, "George")
+
+    # Act
+    new = rotate_token(session, old.user.id)
+
+    # Assert - same user, new token works, the leaked one finds nobody
+    with check:
+        assert new.token != old.token
+    with check:
+        assert find_user_by_token(session, new.token) == old.user
+    with check:
+        assert find_user_by_token(session, old.token) is None
+
+
+def test_rotate_token_of_an_unknown_user(session: Session) -> None:
+    # Act + Assert
+    with pytest.raises(NotFound, match="user list"):
+        rotate_token(session, "usr_nobody")
+
+
+def test_list_users_oldest_first(session: Session) -> None:
+    # Arrange
+    george = create_user(session, "George").user
+    dana = create_user(session, "Dana").user
+
+    # Act
+    users = list_users(session)
+
+    # Assert
+    assert [u.id for u in users] == [george.id, dana.id]

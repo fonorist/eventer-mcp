@@ -1,12 +1,12 @@
 import contextlib
 import threading
-from pathlib import Path
 
 import pytest
+from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
-from eventer_mcp.db import init_db, make_engine, session_scope
+from eventer_mcp.db import session_scope
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Membership, Role
 from eventer_mcp.services import items
@@ -239,7 +239,7 @@ def test_non_member_gets_not_found_for_an_item(
 
 
 def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    race_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two threads claim the last bottle at the same moment, on a real database file.
 
@@ -248,8 +248,7 @@ def test_last_unit_cannot_be_claimed_twice_at_the_same_time(
     thread waits on the lock, the barrier times out, and it then sees 0 left.
     """
     # Arrange
-    engine = make_engine(f"sqlite:///{(tmp_path / 'race.db').as_posix()}")
-    init_db(engine)
+    engine = race_engine  # a SQLite file, and Postgres too in CI (conftest)
     with session_scope(engine) as s:
         george, dana, alex = (create_user(s, n).user.id for n in ("George", "Dana", "Alex"))
         event_id = create_event(s, george, title="Party", event_date="2026-12-31").id
