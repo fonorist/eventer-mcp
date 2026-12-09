@@ -12,6 +12,7 @@ from sqlalchemy import Connection
 from sqlmodel import SQLModel
 
 import eventer_mcp.models  # noqa: F401 - registers every table on SQLModel.metadata
+from eventer_mcp.db import migration_options
 
 target_metadata = SQLModel.metadata
 
@@ -20,9 +21,8 @@ def _run(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        # SQLite can't ALTER most things in place: "batch" mode copies the table instead.
-        render_as_batch=True,
-        compare_server_default=True,  # autogenerate also notices changed defaults
+        # batch mode for SQLite; default changes compared on Postgres only (see db.py)
+        **migration_options(connection.dialect.name),
     )
     with context.begin_transaction():
         context.run_migrations()

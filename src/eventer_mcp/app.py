@@ -4,7 +4,7 @@ This is the thin MCP layer: no business logic lives here (see CLAUDE.md).
 `uv run mcp dev src/eventer_mcp/app.py` finds the `mcp` object below.
 
 build_server() makes a server; `mcp` is the one for stdio, the Inspector and tests.
-HTTP mode (http.py) builds its own with a token check - the same tools either way, so
+HTTP mode (http_app.py) builds its own with a token check - the same tools either way, so
 the two can never drift apart.
 """
 
@@ -40,7 +40,7 @@ def build_server(
 ) -> MCPServer:
     """A server with every tool, resource and the prompt.
 
-    auth + token_verifier: HTTP mode only (http.py) - every request must carry a valid
+    auth + token_verifier: HTTP mode only (http_app.py) - every request must carry a valid
     bearer token. Without them (stdio), whoever started the process is the user.
     """
     # Clients see `name` and `version` when they connect.

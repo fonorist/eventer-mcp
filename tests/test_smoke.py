@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 from pytest_check import check
+from sqlalchemy import inspect
 from sqlmodel import Session
 
 import eventer_mcp
@@ -68,6 +69,47 @@ def test_cli_http_refuses_a_public_host_without_allowed_hosts(
         assert exit_code == 2
     with check:
         assert "set EVENTER_ALLOWED_HOSTS" in capsys.readouterr().err
+
+
+def test_cli_http_refuses_a_public_host_without_database_url_before_touching_any_db(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The fallback would be a SQLite file inside the container (lost on restart). And a
+    misconfigured start must not migrate anything first: no database file appears."""
+    # Arrange
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)  # where the fallback file would go
+    monkeypatch.delenv("DATABASE_URL")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    monkeypatch.setenv("EVENTER_ALLOWED_HOSTS", "eventer.example.com")
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not serve"))
+
+    # Act
+    exit_code = cli.main(["run", "--transport", "http"])
+
+    # Assert
+    with check:
+        assert exit_code == 2
+    with check:
+        assert "without DATABASE_URL" in capsys.readouterr().err
+    with check:
+        assert list(tmp_path.iterdir()) == []  # no ~/.eventer-mcp/eventer.db was made
+
+
+def test_cli_http_bad_port_is_a_clean_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange
+    monkeypatch.setenv("PORT", "eighty")
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: pytest.fail("must not serve"))
+
+    # Act
+    exit_code = cli.main(["run", "--transport", "http"])
+
+    # Assert - one "Error:" line with the fix, not a traceback
+    with check:
+        assert exit_code == 2
+    with check:
+        assert capsys.readouterr().err.startswith("Error: PORT must be a number")
 
 
 def test_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
@@ -187,6 +229,44 @@ def test_cli_user_list_when_empty(capsys: pytest.CaptureFixture[str]) -> None:
         assert exit_code == 0
     with check:
         assert capsys.readouterr().out.startswith("No users yet.")
+
+
+def test_cli_user_list_never_migrates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Read-only: pointed at the hosted database it must not take the migration lock or
+    change a table. On a database without tables it just finds no users."""
+    # Arrange - an existing database file without tables
+    (tmp_path / "empty.db").touch()
+    db_url = f"sqlite:///{(tmp_path / 'empty.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+    # Act
+    exit_code = cli.main(["user", "list"])
+
+    # Assert - no tables were created (not even alembic_version)
+    with check:
+        assert (exit_code, capsys.readouterr().out.startswith("No users yet.")) == (0, True)
+    with check:
+        assert inspect(make_engine(db_url)).get_table_names() == []
+
+
+def test_cli_user_list_does_not_create_a_missing_database_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """On a fresh machine `user list` must not leave an empty ~/.eventer-mcp/eventer.db."""
+    # Arrange
+    db_file = tmp_path / "nested" / "eventer.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+
+    # Act
+    exit_code = cli.main(["user", "list"])
+
+    # Assert
+    with check:
+        assert (exit_code, capsys.readouterr().out.startswith("No users yet.")) == (0, True)
+    with check:
+        assert not db_file.parent.exists()  # neither the file nor its folder
 
 
 def test_cli_user_list_marks_the_local_user(

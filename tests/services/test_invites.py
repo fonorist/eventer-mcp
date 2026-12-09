@@ -6,7 +6,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from eventer_mcp.db import session_scope
-from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
+from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound, RateLimited
 from eventer_mcp.models import Invite, Role, utcnow
 from eventer_mcp.ratelimit import FailureLimiter
 from eventer_mcp.services import invites
@@ -369,7 +369,7 @@ def test_after_ten_wrong_codes_even_a_right_one_must_wait(
             invites.join_event(session, dana, "WRONGCOD")
 
     # Act + Assert - the 11th try is refused before the code is even looked at
-    with pytest.raises(Conflict, match=r"Too many wrong invite codes\. Try again in 60 minute"):
+    with pytest.raises(RateLimited, match=r"Too many wrong invite codes\. Try again in 60 minute"):
         invites.join_event(session, dana, code)
 
 

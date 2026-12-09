@@ -75,14 +75,32 @@ def transport_security(settings: Settings) -> TransportSecuritySettings | None:
     )
 
 
+def check_settings(settings: Settings) -> None:
+    """Every startup check of HTTP mode. cli.py runs it BEFORE touching the database, so a
+    misconfigured server refuses to start without migrating anything. Raises ValueError
+    with what to set."""
+    admin.check_admin_key(settings.admin_key)
+    transport_security(settings)  # a public HOST needs EVENTER_ALLOWED_HOSTS
+    if settings.host not in LOCAL_HOSTS and not settings.database_url_given:
+        # The silent-data-loss case: on Render (or any container) the fallback SQLite
+        # file lives inside the container and is gone after every restart or redeploy.
+        raise ValueError(
+            f"HOST={settings.host} without DATABASE_URL would keep every user and event in a "
+            "SQLite file inside this machine - lost when the container restarts. Set "
+            "DATABASE_URL to the Postgres URL (e.g. Neon's). For a throwaway local container, "
+            "name a SQLite file on purpose: DATABASE_URL=sqlite:////home/eventer/eventer.db"
+        )
+
+
 def build_http_app(runtime: Runtime) -> Starlette:
     """The ASGI app uvicorn serves: the MCP endpoint at /mcp (token required), plus
     /health and /admin/users (admin.py). Raises ValueError for unsafe settings."""
     settings = runtime.settings
-    admin.check_admin_key(settings.admin_key)
-    # issuer_url is required by the SDK. We run no OAuth server (tokens come from
-    # `eventer-mcp user create` or the admin endpoint), so resource_server_url=None:
-    # no OAuth discovery pages are published.
+    check_settings(settings)  # again, for callers that skip cli.py (tests)
+    # issuer_url is required by the SDK, but it's only used for OAuth: we run no OAuth
+    # server (tokens come from `eventer-mcp user create` or the admin endpoint), and with
+    # resource_server_url=None no OAuth discovery pages are published - so its value
+    # (e.g. http://0.0.0.0:10000 on Render) is never shown to anyone.
     auth = AuthSettings(
         issuer_url=AnyHttpUrl(f"http://{settings.host}:{settings.port}"),
         resource_server_url=None,

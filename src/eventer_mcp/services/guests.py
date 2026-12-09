@@ -9,7 +9,12 @@ from eventer_mcp import labels
 from eventer_mcp.errors import InvalidInput, NotFound
 from eventer_mcp.models import DIETARY_MAX, MEMBER_NOTES_MAX, Membership, RemovedGuest, Role, User
 from eventer_mcp.services import balances, santa
-from eventer_mcp.services._perms import get_membership, require_host, require_member
+from eventer_mcp.services._perms import (
+    get_membership,
+    require_host,
+    require_member,
+    require_member_locked,
+)
 from eventer_mcp.services._validate import clean_optional_text
 from eventer_mcp.services.items import delete_claims_of_user
 
@@ -69,9 +74,12 @@ def update_my_membership(
 
     `excludes`: labels I don't consume, e.g. ["meat", "fish", "pork"] (labels.py).
     """
-    _, membership = require_member(session, event_id, actor_id)
     if dietary is None and notes is None and excludes is None:
+        require_member(session, event_id, actor_id)  # non-members still get NotFound first
         raise InvalidInput("Nothing to update. Pass dietary, notes and/or excludes.")
+    # Locked: the host may be removing me right now - wait, then get NotFound instead of
+    # updating a row that's being deleted (a raw database error).
+    membership = require_member_locked(session, event_id, actor_id)
     if excludes is not None:
         membership.excludes = labels.to_db(labels.parse_labels(excludes))
     if dietary is not None:

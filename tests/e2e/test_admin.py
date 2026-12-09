@@ -1,5 +1,7 @@
 """HTTP routes beside /mcp: /health and POST /admin/users (admin.py)."""
 
+import logging
+
 import httpx2
 import pytest
 from pytest_check import check
@@ -43,6 +45,23 @@ async def test_admin_creates_a_user_whose_token_works(
         assert response.headers["cache-control"] == "no-store"
     with check:
         assert not events.is_error
+
+
+async def test_admin_logs_who_was_created_but_never_the_token(
+    http_raw: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    caplog.set_level(logging.INFO, logger="eventer_mcp.admin")
+
+    # Act
+    response = await http_raw.post("/admin/users", json=DANA, headers={ADMIN_HEADER: ADMIN_KEY})
+
+    # Assert
+    created = response.json()
+    with check:
+        assert f"Admin created user {created['user_id']} ('Dana')" in caplog.text
+    with check:
+        assert created["token"] not in caplog.text
 
 
 @pytest.mark.parametrize(

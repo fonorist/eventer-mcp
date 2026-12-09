@@ -2,9 +2,11 @@
 #
 # Build and run it locally (Docker Desktop running):
 #   docker build -t eventer-mcp .
-#   docker run --rm -p 8000:8000 -e EVENTER_ADMIN_KEY=<key> -e EVENTER_ALLOWED_HOSTS="localhost:*" eventer-mcp
-# Without DATABASE_URL it uses a SQLite file INSIDE the container (gone when the container
-# is removed) - fine for a local try. The hosted server gets Neon's DATABASE_URL.
+#   docker run --rm -p 8000:8000 -e EVENTER_ADMIN_KEY=<key> -e EVENTER_ALLOWED_HOSTS="localhost:*" \
+#     -e DATABASE_URL=sqlite:////home/eventer/eventer.db eventer-mcp
+# DATABASE_URL is required: without it the server refuses to start (its fallback, a SQLite
+# file inside the container, would vanish with the container). Locally we name that SQLite
+# file on purpose - fine for a try; the hosted server gets Neon's Postgres URL.
 #
 # Two stages: "build" has uv and installs the app into /app/.venv; the final image gets
 # only that folder - no uv, no source tree, no dev tools: smaller, less to attack.
@@ -51,8 +53,9 @@ COPY --from=build /app/.venv /app/.venv
 # PATH: `eventer-mcp` is the command the package installs into the venv.
 # PYTHONUNBUFFERED: logs show up at once in `docker logs` / Render's log view.
 # HOST=0.0.0.0: accept connections from outside the container (Docker / Render forward
-# them in). That's why the server then REQUIRES EVENTER_ALLOWED_HOSTS - it refuses to start
-# without it. PORT: Render sets its own; 8000 for local runs.
+# them in). That's why the server then REQUIRES EVENTER_ALLOWED_HOSTS and DATABASE_URL - it
+# refuses to start without them. PORT: Render sets its own; 8000 for local runs.
+# (Never set a default DATABASE_URL here: forgetting it on the host must stay an error.)
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \

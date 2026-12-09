@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from alembic import command
 from alembic.config import Config
@@ -116,6 +116,28 @@ def _migrate_once(engine: Engine) -> None:
 def _lost_a_race(error: OperationalError) -> bool:
     message = str(error.orig)
     return "already exists" in message or "database is locked" in message
+
+
+class MigrationOptions(TypedDict):
+    """Keyword arguments for Alembic's context.configure (typed, so `**` checks them)."""
+
+    render_as_batch: bool
+    compare_server_default: bool
+
+
+def migration_options(dialect_name: str) -> MigrationOptions:
+    """How migrations/env.py sets up Alembic for this database (tests use the same).
+
+    render_as_batch: SQLite can't ALTER most things in place, so "batch" mode copies the
+    table instead (works on Postgres too).
+    compare_server_default: let `alembic revision --autogenerate` notice changed column
+    defaults - on Postgres ONLY. SQLite reports defaults in another format ('' vs "''"),
+    so on SQLite every generated migration would get fake "default changed" steps, each
+    one a hidden table rebuild in batch mode.
+    """
+    return MigrationOptions(
+        render_as_batch=True, compare_server_default=dialect_name == "postgresql"
+    )
 
 
 def alembic_config(connection: Connection) -> Config:

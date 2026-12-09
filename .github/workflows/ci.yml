@@ -79,10 +79,12 @@ jobs:
       - name: Build the image
         run: docker build -t eventer-mcp .
       - name: Start it
-        # -e NAME (no value) passes the job's EVENTER_ADMIN_KEY into the container.
+        # -e NAME (no value) passes the job's EVENTER_ADMIN_KEY into the container. SQLite
+        # inside the throwaway container, named on purpose (the server refuses to guess).
         run: >-
           docker run -d --name eventer -p 8000:8000
           -e EVENTER_ADMIN_KEY -e EVENTER_ALLOWED_HOSTS="localhost:*"
+          -e DATABASE_URL=sqlite:////home/eventer/eventer.db
           eventer-mcp
       - name: Smoke test (waits for the server to come up)
         run: |

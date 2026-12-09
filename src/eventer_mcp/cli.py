@@ -78,17 +78,23 @@ def _run_http() -> int:
     """Serve over HTTP (the hosted server): every request needs a bearer token."""
     import uvicorn
 
-    from eventer_mcp.http_app import build_http_app
+    from eventer_mcp.config import load_settings
+    from eventer_mcp.http_app import build_http_app, check_settings
     from eventer_mcp.runtime import build_runtime, set_runtime
 
-    # Same rule as stdio: the runtime is built BEFORE serving, with HTTP's identity rules
-    # (a verified token, never the local user "Me").
-    runtime = build_runtime("http")
+    # Settings first, checked BEFORE the database is touched: a misconfigured server
+    # (bad PORT, public HOST without EVENTER_ALLOWED_HOSTS or DATABASE_URL, short admin
+    # key) says what to fix and stops - without running migrations on anything.
     try:
-        app = build_http_app(runtime)
-    except ValueError as error:  # e.g. public HOST without EVENTER_ALLOWED_HOSTS
+        settings = load_settings(http=True)
+        check_settings(settings)
+    except ValueError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
+    # Same rule as stdio: the runtime is built BEFORE serving, with HTTP's identity rules
+    # (a verified token, never the local user "Me").
+    runtime = build_runtime("http", settings)
+    app = build_http_app(runtime)
     set_runtime(runtime)
     # Blocks until the process is stopped (Ctrl+C locally, the host on redeploy).
     uvicorn.run(app, host=runtime.settings.host, port=runtime.settings.port)
@@ -111,11 +117,29 @@ def _print_token(token: str) -> None:
 
 
 def _list_users() -> int:
-    from eventer_mcp.db import session_scope
+    """Read-only, so it never migrates: pointed at the hosted database it must not take
+    the migration lock or change any table. A database without tables has no users -
+    and a SQLite file that doesn't exist yet isn't created just to say so."""
+    from pathlib import Path
+
+    from sqlalchemy import inspect, make_url
+
+    from eventer_mcp.config import load_settings
+    from eventer_mcp.db import make_engine, session_scope
     from eventer_mcp.services.users import list_users
 
-    with session_scope(_engine()) as session:
-        rows = [(u.id, u.display_name, u.is_local) for u in list_users(session)]
+    database_url = load_settings().database_url
+    url = make_url(database_url)
+    missing_file = (
+        url.get_backend_name() == "sqlite"
+        and url.database not in (None, "", ":memory:")
+        and not Path(url.database).exists()
+    )
+    rows: list[tuple[str, str, bool]] = []
+    engine = None if missing_file else make_engine(database_url)
+    if engine is not None and inspect(engine).has_table("user"):
+        with session_scope(engine) as session:
+            rows = [(u.id, u.display_name, u.is_local) for u in list_users(session)]
     if not rows:
         print("No users yet. Create one with: eventer-mcp user create --name <name>")
     for user_id, name, is_local in rows:

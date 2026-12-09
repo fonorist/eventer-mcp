@@ -15,19 +15,26 @@ from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, SQLModel, select
 
 from eventer_mcp import db
-from eventer_mcp.db import BASELINE_REVISION, alembic_config, init_db, make_engine, session_scope
+from eventer_mcp.db import (
+    BASELINE_REVISION,
+    alembic_config,
+    init_db,
+    make_engine,
+    migration_options,
+    session_scope,
+)
 from eventer_mcp.models import User
 from eventer_mcp.services.users import create_user
 
 OUR_TABLES = sorted(table.name for table in SQLModel.metadata.sorted_tables)
 
 
-def _differences(engine: Engine, *, compare_defaults: bool) -> list[object]:
-    """What Alembic's autogenerate would still change to make the DB match models.py."""
+def _differences(engine: Engine) -> list[object]:
+    """What `alembic revision --autogenerate` would put in a new migration right now:
+    the same options as migrations/env.py (db.migration_options)."""
     with engine.connect() as connection:
-        context = MigrationContext.configure(
-            connection, opts={"compare_type": True, "compare_server_default": compare_defaults}
-        )
+        opts = {"compare_type": True, **migration_options(connection.dialect.name)}
+        context = MigrationContext.configure(connection, opts=opts)
         return list(compare_metadata(context, SQLModel.metadata))
 
 
@@ -43,14 +50,14 @@ def test_migrations_build_exactly_the_models_tables_on_sqlite() -> None:
     # Act
     init_db(engine)
 
-    # Assert - nothing left to change. (SQLite reports column defaults in another format,
-    # '' vs "''", so defaults are compared on Postgres only - next test.)
-    assert _differences(engine, compare_defaults=False) == []
+    # Assert - nothing left to change, so a migration generated on SQLite starts empty.
+    # (Column defaults are compared on Postgres only - next test, and db.migration_options.)
+    assert _differences(engine) == []
 
 
 def test_migrations_build_exactly_the_models_tables_on_postgres(postgres: Engine) -> None:
     # Act - the test Postgres was built by init_db (conftest)
-    differences = _differences(postgres, compare_defaults=True)
+    differences = _differences(postgres)  # defaults compared too
 
     # Assert
     assert differences == []
@@ -183,4 +190,16 @@ def test_two_servers_migrating_an_empty_postgres_at_once_both_succeed(postgres: 
     revision = _revision(engines[0])
     for engine in engines:
         engine.dispose()
+    with postgres.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+        admin.execute(text("DROP DATABASE eventer_migration_race"))  # leave nothing behind
     assert (errors, revision) == ([], BASELINE_REVISION)
+
+
+@pytest.mark.parametrize(("dialect", "compare"), [("postgresql", True), ("sqlite", False)])
+def test_default_changes_are_compared_on_postgres_only(dialect: str, compare: bool) -> None:
+    """On SQLite they'd add 4 fake "default changed" steps to every generated migration."""
+    # Act
+    options = migration_options(dialect)
+
+    # Assert
+    assert options == {"render_as_batch": True, "compare_server_default": compare}

@@ -13,9 +13,9 @@ George writes this code with you and must be able to explain every line in inter
 - `EVENTER_TOKEN=<token> uv run python scripts/check_server.py [event_id]` — the real server as a real user
 - `uv run eventer-mcp run --transport stdio|http` — run server (http: 127.0.0.1:8000/mcp, bearer token required)
 - `uv run eventer-mcp user create --name <n>` / `user list` / `user rotate-token --id <usr_...>` — manage users (tokens printed once)
-- `uv run alembic revision --autogenerate -m "what changed"` — new migration after changing `models.py` (read the file it makes; the server applies it at startup)
+- `uv run alembic revision --autogenerate -m "what changed"` — new migration after changing `models.py` (read the file it makes; the server applies it at startup). `uv run alembic check` = is a migration missing? (both use DATABASE_URL, or the local SQLite file)
 - Tests on Postgres too (Docker): `docker run -d --name eventer-pg -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:16`, then `EVENTER_TEST_POSTGRES_URL=postgresql+psycopg://postgres:dev@localhost:5432/postgres uv run pytest` (it WIPES that database)
-- The hosted image locally: `docker build -t eventer-mcp .` then `docker run --rm -p 8000:8000 -e EVENTER_ADMIN_KEY=<key> -e EVENTER_ALLOWED_HOSTS="localhost:*" eventer-mcp` (SQLite inside the container unless `-e DATABASE_URL=...`)
+- The hosted image locally: `docker build -t eventer-mcp .` then `docker run --rm -p 8000:8000 -e EVENTER_ADMIN_KEY=<key> -e EVENTER_ALLOWED_HOSTS="localhost:*" -e DATABASE_URL=sqlite:////home/eventer/eventer.db eventer-mcp` (a public HOST refuses to start without DATABASE_URL: name the throwaway SQLite file on purpose)
 - `EVENTER_ADMIN_KEY=<key> uv run python scripts/smoke_http.py <url>` — smoke test a RUNNING HTTP server (container or hosted): two new users edit one event (leaves `smoke-*` users behind)
 - HTTP extras: `GET /health` (no auth); `POST /admin/users` with header `X-Admin-Key: $EVENTER_ADMIN_KEY`, body `{"name": "Dana"}` → `{user_id, name, token}` (endpoint off unless the key is set, ≥32 chars)
 
@@ -29,6 +29,7 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Services take `(session, actor_id, ...)`. Identity comes from `identity.current_user_id()`, **never from a tool argument**.
 - Service helpers WITHOUT `actor_id` (`net_of`, `claimed_total`, `item_stats`, ...) don't check permissions: call them only after a membership check (`require_member` or a service that does it).
 - Changing an item or its claims: lock the item first (`items._lock`: UPDATE + refresh), THEN read and check. Never decide on a copy loaded before the lock.
+- Writes that `remove_guest` cleans up (the membership row itself, the person's Santa entry, their claims) re-check membership UNDER its lock: `_perms.require_member_locked` (or `lock_membership`), else they can land after a removal. Lock order everywhere = remove_guest's: Santa lock → membership → items (so in Santa services, after `_lock(config)`). Money (expenses, payments) and items stay in the books by design and need no re-check. Race tests: `tests/services/test_removal_races.py::during_removal`.
 - Group/identify people by user id, never by display name (names aren't unique).
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
 - Consumption labels live only in `labels.py` (enum + help text); add a label there and nowhere else.

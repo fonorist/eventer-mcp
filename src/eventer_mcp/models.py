@@ -171,7 +171,7 @@ class Membership(SQLModel, table=True):
     dietary: str | None = Field(default=None, max_length=DIETARY_MAX)  # e.g. "vegetarian"
     # Labels this person doesn't consume, e.g. "fish,meat,pork" (labels.py). Used for
     # fair splitting: they don't pay for items/expenses containing these.
-    # server_default: an ALTER TABLE adding this column to existing rows fills in "" (M6).
+    # server_default: an ALTER TABLE adding this column to existing rows fills in "" (migrations).
     excludes: str = Field(
         default="", max_length=LABELS_MAX, sa_column_kwargs={"server_default": ""}
     )

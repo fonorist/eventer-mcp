@@ -1,6 +1,6 @@
 """Users: create them, find them by token, replace a token, and the auto-created local user.
 
-These are admin actions (the CLI, and Project 2's admin endpoint in 6.2), not tools:
+These are admin actions (the CLI, and Project 2's admin endpoint POST /admin/users), not tools:
 no model can create users or change anyone's token.
 """
 

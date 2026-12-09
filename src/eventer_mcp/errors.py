@@ -29,5 +29,9 @@ class Conflict(DomainError):
     """The action clashes with the current state (e.g. Secret Santa already drawn)."""
 
 
+class RateLimited(DomainError):
+    """Too many attempts in a short time (e.g. wrong invite codes): wait, then retry."""
+
+
 class InvalidInput(DomainError):
     """The input itself is wrong (e.g. a negative amount, a bad date)."""

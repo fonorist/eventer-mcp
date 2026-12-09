@@ -16,13 +16,36 @@ def get_membership(session: Session, event_id: str, user_id: str) -> Membership 
     return session.get(Membership, {"event_id": event_id, "user_id": user_id})
 
 
+def _event_not_found(event_id: str) -> NotFound:
+    return NotFound(f"Event '{event_id}' not found. Use list_my_events to see your events.")
+
+
 def require_member(session: Session, event_id: str, actor_id: str) -> tuple[Event, Membership]:
     """The event and the caller's membership - or NotFound."""
     event = session.get(Event, event_id)
     membership = get_membership(session, event_id, actor_id) if event else None
     if event is None or membership is None:
-        raise NotFound(f"Event '{event_id}' not found. Use list_my_events to see your events.")
+        raise _event_not_found(event_id)
     return event, membership
+
+
+def require_member_locked(session: Session, event_id: str, actor_id: str) -> Membership:
+    """The caller's membership, checked UNDER its row lock - or NotFound.
+
+    For writes that remove_guest cleans up (the membership itself, Santa data, claims):
+    a plain check can pass a moment before the host removes the person, and the write
+    then lands after the removal - left behind, or (updating the deleted row) a raw
+    database error. Locking first makes the write wait for a removal in progress, then
+    see the person gone. Lock order: Santa lock -> membership -> items (as remove_guest),
+    so take this AFTER the Santa lock in Santa services.
+    """
+    if not lock_membership(session, event_id, actor_id):
+        raise _event_not_found(event_id)
+    membership = get_membership(session, event_id, actor_id)
+    if membership is None:  # can't happen while we hold the lock; never write blindly
+        raise _event_not_found(event_id)
+    session.refresh(membership)  # the session may hold a copy from before the lock
+    return membership
 
 
 def require_host(session: Session, event_id: str, actor_id: str) -> Event:
@@ -40,8 +63,8 @@ def lock_membership(session: Session, event_id: str, user_id: str) -> bool:
     Postgres alike). On Postgres it WAITS for a removal that's in progress, then sees
     the row gone (rowcount 0). Use it right before changing something that a removal
     cleans up, like claims, so the change can't land after the removal.
-    Lock order everywhere: membership first, then items - so removal and claim never
-    wait on each other in a circle (no deadlock).
+    Lock order everywhere: Santa lock, then membership, then items - the order
+    remove_guest takes them - so two requests never wait on each other in a circle.
     """
     result = session.connection().execute(
         update(Membership)

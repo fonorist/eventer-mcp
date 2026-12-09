@@ -13,6 +13,7 @@ The SDK leaves custom routes outside its bearer-token check; this key is the gua
 """
 
 import hmac
+import logging
 
 from anyio import to_thread
 from mcp.server import MCPServer
@@ -25,6 +26,8 @@ from eventer_mcp.db import session_scope
 from eventer_mcp.errors import InvalidInput
 from eventer_mcp.runtime import Runtime
 from eventer_mcp.services.users import create_user
+
+logger = logging.getLogger(__name__)
 
 ADMIN_HEADER = "X-Admin-Key"
 # A key shorter than this could be guessed by trying many: refuse to start instead.
@@ -84,4 +87,6 @@ def register_routes(server: MCPServer, runtime: Runtime) -> None:
             created = await to_thread.run_sync(_create, runtime.engine, name)
         except InvalidInput as error:  # empty or too long name
             return _error(str(error), 400)
+        # Who was created, for the server log (Render's log view) - NEVER the token.
+        logger.info("Admin created user %s (%r)", created["user_id"], created["name"])
         return JSONResponse(created, status_code=201, headers=NO_STORE)

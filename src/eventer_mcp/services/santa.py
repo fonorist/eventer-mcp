@@ -48,7 +48,7 @@ from eventer_mcp.models import (
     utcnow,
 )
 from eventer_mcp.money import AmountInput, parse_amount
-from eventer_mcp.services._perms import require_host, require_member
+from eventer_mcp.services._perms import require_host, require_member, require_member_locked
 from eventer_mcp.services._validate import clean_optional_text
 
 NOT_SET_UP = "Secret Santa isn't set up for this event. The host can start it with santa_setup."
@@ -315,6 +315,9 @@ def set_taking_part(
     require_member(session, event_id, actor_id)
     config = _require_config(session, event_id)
     _lock(session, config)
+    # Still a member? Re-checked under the lock: a removal in progress holds the Santa
+    # lock, and once it commits my row must not be written back (it deleted it).
+    require_member_locked(session, event_id, actor_id)
     me = _entry(session, event_id, actor_id)
     was_in_round = config.drawn_at is not None and actor_id in _pairs(session, event_id)
     me.active = take_part
@@ -332,6 +335,7 @@ def set_wishlist(session: Session, actor_id: str, event_id: str, text: str | Non
     require_member(session, event_id, actor_id)
     config = _require_config(session, event_id)
     _lock(session, config)
+    require_member_locked(session, event_id, actor_id)  # see set_taking_part
     me = _entry(session, event_id, actor_id)
     me.wishlist = clean_optional_text(text, "Wishlist", WISHLIST_MAX)
     _store(session, me)
