@@ -4,7 +4,9 @@
 - session = one unit of work; changes are saved together on commit, or not at all
 """
 
+import logging
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.resources import files
@@ -18,7 +20,9 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
 
-from eventer_mcp.errors import DatabaseTooOld
+from eventer_mcp.errors import DatabaseTooOld, MigrationFailed
+
+logger = logging.getLogger(__name__)
 
 # The first migration (migrations/versions/0001_initial_tables.py) = the schema that
 # create_all made before migrations existed.
@@ -112,6 +116,7 @@ def init_db(engine: Engine) -> None:
     """
     with engine.connect() as connection, _sqlite_migration_mode(connection), connection.begin():
         _lock_for_migrations(connection)
+        broken_before = _broken_links(connection)
         config = alembic_config(connection)
         tables = set(inspect(connection).get_table_names())
         if "user" in tables and "alembic_version" not in tables:
@@ -120,7 +125,7 @@ def init_db(engine: Engine) -> None:
             _check_adoptable(connection, tables)
             command.stamp(config, BASELINE_REVISION)
         command.upgrade(config, "head")
-        _check_foreign_keys(connection)
+        _check_no_new_broken_links(connection, broken_before)
 
 
 @contextmanager
@@ -142,7 +147,13 @@ def _sqlite_migration_mode(connection: Connection) -> Iterator[None]:
     try:
         yield
     finally:
-        _sqlite_pragmas(connection, foreign_keys="ON", busy_timeout=SQLITE_NORMAL_WAIT_MS)
+        try:
+            _sqlite_pragmas(connection, foreign_keys="ON", busy_timeout=SQLITE_NORMAL_WAIT_MS)
+        except Exception:  # e.g. a broken connection
+            # Never hide the migration's own error behind this one - and never let a
+            # connection with foreign keys OFF go back to the pool: throw it away.
+            logger.exception("Couldn't restore the SQLite settings after migrating")
+            connection.invalidate()
 
 
 def _sqlite_pragmas(connection: Connection, *, foreign_keys: str, busy_timeout: int) -> None:
@@ -167,17 +178,37 @@ def _lock_for_migrations(connection: Connection) -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def _check_foreign_keys(connection: Connection) -> None:
-    """SQLite migrates with foreign keys off: check every link once before committing.
-    A row pointing at nothing makes the whole migration roll back."""
+def _broken_links(connection: Connection) -> Counter[tuple[str, str]]:
+    """SQLite: how many rows point at nothing, per (table, the table it points at).
+    Postgres never lets such rows exist (it checks every statement), so: none."""
     if connection.dialect.name != "sqlite":
-        return  # Postgres checks every statement as it goes
-    broken = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-    if broken:
-        tables = sorted({str(row[0]) for row in broken})
-        raise RuntimeError(
-            f"The migration left {len(broken)} broken foreign key link(s) in: "
-            f"{', '.join(tables)}. Nothing was changed; fix the migration."
+        return Counter()
+    rows = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    # Each row: (table, rowid, parent table, fk id). Counted, not matched by rowid: a
+    # table rebuild may renumber rows.
+    return Counter((str(row[0]), str(row[2])) for row in rows)
+
+
+def _check_no_new_broken_links(connection: Connection, before: Counter[tuple[str, str]]) -> None:
+    """SQLite migrates with foreign keys off: before committing, make sure the migration
+    added no row that points at nothing - if it did, roll the whole migration back.
+
+    Rows that were broken BEFORE (written with foreign keys off: the sqlite3 command
+    line, an old version) are not the migration's fault: they're logged, never a reason
+    to refuse to start.
+    """
+    if before:
+        logger.warning(
+            "The database already has %d broken foreign key link(s) (%s) - left as they are.",
+            sum(before.values()),
+            ", ".join(sorted({table for table, _ in before})),
+        )
+    new = _broken_links(connection) - before  # only what grew
+    if new:
+        raise MigrationFailed(
+            f"A migration left {sum(new.values())} row(s) pointing at nothing in: "
+            f"{', '.join(sorted({table for table, _ in new}))}. It was rolled back; nothing "
+            "was changed - fix the migration."
         )
 
 

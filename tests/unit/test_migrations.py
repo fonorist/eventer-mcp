@@ -1,6 +1,7 @@
 """Alembic migrations (db.init_db): they build exactly the models' tables, adopt a
 database made before migrations existed, and survive two servers starting at once."""
 
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -29,7 +30,7 @@ from eventer_mcp.db import (
     migration_options,
     session_scope,
 )
-from eventer_mcp.errors import DatabaseTooOld
+from eventer_mcp.errors import DatabaseTooOld, MigrationFailed
 from eventer_mcp.models import Membership, User
 from eventer_mcp.services.events import create_event
 from eventer_mcp.services.users import create_user
@@ -216,11 +217,36 @@ def test_a_migration_that_leaves_a_broken_link_is_undone(
     )
 
     # Act
-    with pytest.raises(RuntimeError, match="foreign key"):
+    with pytest.raises(MigrationFailed, match="pointing at nothing in: membership"):
         init_db(engine)
 
     # Assert - undone: the membership still points at George
     assert _members(engine) == ["George"]
+
+
+def test_a_broken_link_already_in_the_file_does_not_stop_the_server(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review of 6.6: the link check must only blame what the migration did. A row that
+    was already broken (written with foreign keys off: the sqlite3 command line, an old
+    version) used to stop EVERY startup with "the migration left broken links"."""
+    # Arrange - an up-to-date file with a claim pointing at an item that doesn't exist
+    engine = _with_party(tmp_path)
+    raw = sqlite3.connect(tmp_path / "party.db")  # foreign keys off: sqlite3's default
+    user_id = raw.execute("SELECT id FROM user").fetchone()[0]
+    raw.execute(
+        "INSERT INTO claim (item_id, user_id, quantity, created_at) "
+        "VALUES ('itm_gone', ?, 1, '2026-12-01')",
+        (user_id,),
+    )
+    raw.commit()
+    raw.close()
+
+    # Act - a plain restart (nothing to migrate)
+    init_db(engine)
+
+    # Assert - started, and the old problem is reported, not hidden
+    assert "already has 1 broken foreign key link(s) (claim)" in caplog.text
 
 
 @pytest.mark.parametrize("migration_fails", [False, True], ids=["after_success", "after_failure"])
@@ -239,10 +265,11 @@ def test_the_connection_is_back_to_normal_after_migrating(
         monkeypatch.setattr(command, "upgrade", crash)
 
     # Act
-    try:
+    if migration_fails:
+        with pytest.raises(RuntimeError, match="boom"):
+            init_db(engine)
+    else:
         init_db(engine)
-    except RuntimeError:
-        assert migration_fails
     with engine.connect() as connection:
         settings = (
             connection.exec_driver_sql("PRAGMA foreign_keys").scalar(),
@@ -396,3 +423,57 @@ def test_default_changes_are_compared_on_postgres_only(dialect: str, compare: bo
 
     # Assert
     assert options == {"render_as_batch": True, "compare_server_default": compare}
+
+
+def test_a_failing_restore_keeps_the_real_error_and_drops_the_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If putting the settings back fails too (a broken connection), the migration's own
+    error must still be the one raised - and that connection (foreign keys OFF) must
+    never be handed out again."""
+    # Arrange - the migration crashes, and so does the restore afterwards
+    engine = make_engine(f"sqlite:///{(tmp_path / 'x.db').as_posix()}")
+    real_pragmas = db._sqlite_pragmas  # pyright: ignore[reportPrivateUsage]
+
+    def restore_fails(connection: Connection, *, foreign_keys: str, busy_timeout: int) -> None:
+        if foreign_keys == "ON":
+            raise sqlite3.OperationalError("connection lost")
+        real_pragmas(connection, foreign_keys=foreign_keys, busy_timeout=busy_timeout)
+
+    def crash(_config: Config, _revision: str) -> None:
+        raise RuntimeError("the real problem")
+
+    monkeypatch.setattr(db, "_sqlite_pragmas", restore_fails)
+    monkeypatch.setattr(command, "upgrade", crash)
+
+    # Act + Assert - the real error, not "connection lost"
+    with pytest.raises(RuntimeError, match="the real problem"):
+        init_db(engine)
+
+    # Assert - the next connection is a fresh one: foreign keys on
+    monkeypatch.undo()
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+
+
+def test_the_cli_reports_a_failed_migration_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arrange - a "migration" that leaves a broken link
+    _with_party(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{(tmp_path / 'party.db').as_posix()}")
+    _then(
+        monkeypatch,
+        lambda connection: connection.exec_driver_sql(
+            "UPDATE membership SET user_id = 'usr_nobody'"
+        ),
+    )
+
+    # Act
+    exit_code = cli.main(["user", "create", "--name", "Dana"])
+
+    # Assert
+    with check:
+        assert exit_code == 2
+    with check:
+        assert capsys.readouterr().err.startswith("Error: A migration left 1 row(s)")

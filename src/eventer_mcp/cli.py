@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from eventer_mcp import __version__
-from eventer_mcp.errors import DatabaseTooOld  # no dependencies: --help stays light
+from eventer_mcp.errors import StartupError  # no dependencies: --help stays light
 
 if TYPE_CHECKING:  # only for type hints: keeps `--help` from loading SQLAlchemy
     from sqlalchemy import Engine
@@ -51,7 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return _dispatch(args)
-    except DatabaseTooOld as error:  # an old database that can't be adopted (db.init_db)
+    except StartupError as error:  # the database can't be brought up to date (db.init_db)
         print(f"Error: {error}", file=sys.stderr)
         return 2
 
