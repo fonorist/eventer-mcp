@@ -11,18 +11,19 @@ estimates, a private Secret Santa, and fair shared expenses with a settle-up pla
 Every person has their own token, so the server always knows *who* is asking: the host can remove a
 guest, a guest can't; Dana sees her Santa target, nobody else ever does.
 
-<!-- TODO(George, M7): record the demo and uncomment.
-![Demo: planning a party in Claude Desktop](docs/images/demo.gif)
--->
+![Demo: George and Dana plan a party in Claude Desktop](docs/images/demo.gif)
+
+What happens in the demo (Claude Desktop, one server entry per person):
 
 ```text
-You:    Plan a New Year party at my place on Dec 31, budget 1500 shekels. Invite Dana, Alex and Maya.
-Claude: Created "New Year party" (evt_k3x9pa). Invite code for your guests: KX7PM2QR.
-Dana:   Join with KX7PM2QR. I'm vegetarian, and I'll bring the salad.
-Claude: You're in, and the salad is yours. Your diet is saved: no meat, fish or pork.
-George: I paid ₪480 for meat and ₪120 for wine. Who owes what?
-Claude: Meat is split between George, Alex and Maya; wine between all four.
-        Plan: Alex pays George ₪190, Maya pays George ₪190, Dana pays George ₪30.
+George: Plan a New Year party at my place on Dec 31, budget 1500 shekels. Add 3 bottles of wine,
+        1.5 kg of meat and a big salad, and make an invite code.
+Claude: Done. Guests join with code R3NN6QHM. The list comes to about ₪315, leaving ₪1,185 of the
+        budget. The wine is marked as alcohol and the meat as meat.
+Dana:   Join the party with that code. I'm vegetarian, and I'll bring the salad.
+Claude: Dana has joined and is bringing the salad. As a vegetarian she won't pay toward the meat.
+George: I paid 480 for the meat and 120 for the wine. Who owes what?
+Claude: Dana owes George ₪60: the meat is George's alone, the wine is split between the two of them.
 ```
 
 ## Contents
