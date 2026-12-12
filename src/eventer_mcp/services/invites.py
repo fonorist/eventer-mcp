@@ -125,21 +125,22 @@ def join_event(
     3. already a member         -> harmless: no use spent, even if the code expired/is full
     4. expired / used up        -> Conflict
     """
-    wait = wrong_codes.retry_after(actor_id)
-    if wait:
-        minutes = -(-wait // 60)  # round up: "1 minute", never "0 minutes"
+    # Counted as a wrong code until the code turns out real (one step: see ratelimit.py).
+    attempt = wrong_codes.attempt(actor_id)
+    if attempt.wait:
+        minutes = -(-attempt.wait // 60)  # round up: "1 minute", never "0 minutes"
         raise RateLimited(
             f"Too many wrong invite codes. Try again in {minutes} minute(s), "
             "and check the code with the host first."
         )
     code = ids.normalize_invite_code(invite_code)
     invite = session.get(Invite, code)
-    if invite is None:
-        # Only UNKNOWN codes count: an expired or used-up code is a real one, not a guess.
-        # A successful join doesn't reset the count (else re-joining an event you're
-        # already in would let you guess forever).
-        wrong_codes.record_failure(actor_id)
+    if invite is None:  # stays counted
         raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
+    # Only UNKNOWN codes count: an expired or used-up code is a real one, not a guess.
+    # A successful join doesn't reset the earlier ones (else re-joining an event you're
+    # already in would let you guess forever).
+    attempt.succeeded()
 
     event = session.get(Event, invite.event_id)
     if event is None:  # pragma: no cover - impossible: the foreign key guarantees it

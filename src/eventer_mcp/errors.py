@@ -35,3 +35,16 @@ class RateLimited(DomainError):
 
 class InvalidInput(DomainError):
     """The input itself is wrong (e.g. a negative amount, a bad date)."""
+
+
+class StartupError(Exception):
+    """At startup, not from a tool: the database can't be brought up to date (db.init_db).
+    The CLI shows the message as one "Error:" line and stops."""
+
+
+class DatabaseTooOld(StartupError):
+    """The database predates migrations and can't be adopted."""
+
+
+class MigrationFailed(StartupError):
+    """A migration was rolled back (e.g. it left rows pointing at nothing)."""

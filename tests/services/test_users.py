@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 from pytest_check import check
 from sqlmodel import Session, select
@@ -112,9 +114,14 @@ def test_rotate_token_of_an_unknown_user(session: Session) -> None:
 
 
 def test_list_users_oldest_first(session: Session) -> None:
-    # Arrange
+    # Arrange - explicit times: two users created back to back can share a timestamp
+    # (Windows' clock ticks every ~15 ms), and then the order fell back to the random id
     george = create_user(session, "George").user
     dana = create_user(session, "Dana").user
+    george.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+    dana.created_at = datetime(2026, 12, 2, tzinfo=UTC)
+    session.add_all([george, dana])
+    session.flush()
 
     # Act
     users = list_users(session)

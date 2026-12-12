@@ -1,8 +1,10 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
 
+from eventer_mcp import db
 from eventer_mcp.db import init_db, make_engine, session_scope
 
 
@@ -82,3 +84,37 @@ def test_postgres_urls_use_psycopg_3(given: str, used: str) -> None:
 
     # Assert
     assert engine.url.drivername == used
+
+
+def test_connecting_while_another_process_writes_a_new_file_works(tmp_path: Path) -> None:
+    """A new file isn't in WAL mode yet, and switching needs the file to itself: while
+    another process writes, SQLite says "locked" at once. Claude Desktop starts 4 servers
+    on a new file - the others must still connect (and use WAL from a later connection)."""
+    # Arrange - "another process" holds the write lock on a brand-new file
+    db_file = tmp_path / "new.db"
+    other = sqlite3.connect(db_file, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("CREATE TABLE t (x INTEGER)")
+
+    # Act
+    engine = make_engine(f"sqlite:///{db_file.as_posix()}")
+    with engine.connect() as connection:
+        ok = connection.exec_driver_sql("SELECT 1").scalar()
+    other.rollback()
+    other.close()
+
+    # Assert
+    assert ok == 1
+
+
+def test_other_errors_switching_to_wal_are_not_hidden() -> None:
+    """Only "locked" is waved through (another process is busy); anything else is real."""
+
+    # Arrange
+    class BrokenCursor:
+        def execute(self, _sql: str) -> None:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    # Act + Assert
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        db._use_wal(BrokenCursor())  # pyright: ignore[reportPrivateUsage]

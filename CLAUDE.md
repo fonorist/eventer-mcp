@@ -34,7 +34,7 @@ v1 code (`from mcp.server.fastmcp import FastMCP`) is outdated — do not use it
 - Money = integer agorot + currency. Never floats. Parse only via `money.parse_amount` (refuses ambiguous commas, caps the size).
 - Consumption labels live only in `labels.py` (enum + help text); add a label there and nowhere else.
 - Money splits use `algorithms/split.py` only (one rounding rule).
-- Every change to the tables in `models.py` needs a migration (`migrations/versions/`); `tests/unit/test_migrations.py` fails until there is one. A migration never imports from `models.py` (it must stay frozen).
+- Every change to the tables in `models.py` needs a migration (`migrations/versions/`); `tests/unit/test_migrations.py` fails until there is one. A migration never imports from `models.py` (it must stay frozen). `db.init_db` runs all migrations in ONE transaction under a lock (Postgres advisory lock, SQLite `BEGIN IMMEDIATE`) - don't commit inside a migration. On SQLite foreign keys are OFF while migrating (so Alembic's table rebuilds work) and checked at the end: a migration that leaves a NEW broken link is rolled back (`MigrationFailed`); links already broken before are only logged.
 - Database differences: Postgres returns `SUM(...)` as a `Decimal` - wrap sums in `int(...)`. Write SQL with `text("... :name")` parameters, never a driver's own `?`.
 - The Docker image gets only what `.dockerignore` allows (an allow-list, so `.env` can never slip in). A new top-level file the app needs at runtime goes into `.dockerignore` AND the Dockerfile.
 - Database URLs: hosts' driverless `postgresql://` / `postgres://` URLs get psycopg 3 in `db.make_engine` - never add psycopg2.
