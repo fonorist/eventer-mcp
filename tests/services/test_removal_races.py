@@ -29,10 +29,15 @@ from sqlmodel import Session, select
 
 from eventer_mcp.db import session_scope
 from eventer_mcp.errors import NotFound
-from eventer_mcp.models import Claim, Membership, Role, SantaParticipant
+from eventer_mcp.models import Claim, Membership, RemovedGuest, Role, SantaParticipant
 from eventer_mcp.services import items, santa
 from eventer_mcp.services.events import create_event
-from eventer_mcp.services.guests import remove_guest, update_my_membership
+from eventer_mcp.services.guests import (
+    leave_all,
+    leave_event,
+    remove_guest,
+    update_my_membership,
+)
 from eventer_mcp.services.users import create_user
 
 # How long the removal keeps its transaction open after doing its work. The guest's
@@ -193,3 +198,41 @@ def test_santa_writes_rely_on_the_lock_not_on_the_final_status_read(
         assert isinstance(outcome.error, NotFound)
     with check:
         assert _danas_santa_rows(scene) == []
+
+
+def test_leaving_while_being_removed_says_not_found_and_records_one_removal(
+    scene: Scene,
+) -> None:
+    """Task 6.7: Dana leaves at the moment George removes her. Her request must wait for
+    the removal, then see her membership gone - not a raw database error from deleting
+    a row that's already gone, and not a second entry on the removed list."""
+    # Act
+    outcome = during_removal(scene, lambda s: leave_event(s, scene.dana, scene.event_id))
+
+    # Assert - told "not found"; on the list once, as removed by the host
+    with Session(scene.engine) as s:
+        rows = s.exec(select(RemovedGuest).where(RemovedGuest.user_id == scene.dana)).all()
+    with check:
+        assert outcome.overlapped
+    with check:
+        assert isinstance(outcome.error, NotFound)
+    with check:
+        assert [r.left_themselves for r in rows] == [False]
+
+
+def test_forget_while_being_removed_skips_that_event(scene: Scene) -> None:
+    """Review of PR #9: the admin forget's leave_all meets a removal in progress. It must
+    wait, then skip that event (she's out of it either way) - no error, no second entry."""
+    # Act
+    left: list[object] = []
+    outcome = during_removal(scene, lambda s: left.extend(leave_all(s, scene.dana)))
+
+    # Assert
+    with Session(scene.engine) as s:
+        rows = s.exec(select(RemovedGuest).where(RemovedGuest.user_id == scene.dana)).all()
+    with check:
+        assert outcome.overlapped
+    with check:
+        assert (outcome.error, left) == (None, [])
+    with check:
+        assert [r.left_themselves for r in rows] == [False]

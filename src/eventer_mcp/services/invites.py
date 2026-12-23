@@ -57,6 +57,7 @@ class JoinOutcome:
     event: Event
     membership: Membership
     already_member: bool  # True = was already in; nothing changed, no invite use spent
+    host_user_id: str  # who hosts it (Project 2 tells the host who joined)
 
 
 def create_invite(
@@ -121,7 +122,7 @@ def join_event(
     Order of checks matters:
     0. too many wrong codes     -> RateLimited "try again in N minutes" (nothing else checked)
     1. unknown code             -> NotFound, and it counts as a wrong code
-    2. removed by the host      -> Forbidden (removal is final in v1)
+    2. removed by the host / left -> Forbidden (both are final in v1)
     3. already a member         -> harmless: no use spent, even if the code expired/is full
     4. expired / used up        -> Conflict
     """
@@ -146,7 +147,11 @@ def join_event(
     if event is None:  # pragma: no cover - impossible: the foreign key guarantees it
         raise NotFound(f"Invite code '{invite_code}' isn't valid. Check the code with the host.")
 
-    if session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id}) is not None:
+    gone = session.get(RemovedGuest, {"event_id": event.id, "user_id": actor_id})
+    if gone is not None:
+        if gone.left_themselves:
+            raise Forbidden("You left this event, and leaving is final, so you can't rejoin it.")
+        # Project 2 matches this exact text (front.REFUSALS): change it only together.
         raise Forbidden("The host removed you from this event, so you can't rejoin it.")
 
     parsed_excludes = None if excludes is None else labels.to_db(labels.parse_labels(excludes))
@@ -159,7 +164,12 @@ def join_event(
                 existing.excludes = parsed_excludes
             session.add(existing)
             session.flush()
-        return JoinOutcome(event=event, membership=existing, already_member=True)
+        return JoinOutcome(
+            event=event,
+            membership=existing,
+            already_member=True,
+            host_user_id=_host_of(session, event.id),
+        )
 
     if invite.expires_at <= utcnow():
         raise Conflict("This invite code has expired. Ask the host for a new one.")
@@ -174,7 +184,25 @@ def join_event(
     )
     session.add(membership)
     session.flush()
-    return JoinOutcome(event=event, membership=membership, already_member=False)
+    return JoinOutcome(
+        event=event,
+        membership=membership,
+        already_member=False,
+        host_user_id=_host_of(session, event.id),
+    )
+
+
+def _host_of(session: Session, event_id: str) -> str:
+    """The user id of the event's host (one indexed lookup; every event has exactly one:
+    one_host_per_event). Returned by join_event so an agent can tell the host who joined."""
+    found = session.exec(
+        select(Membership.user_id).where(
+            Membership.event_id == event_id, Membership.role == Role.HOST
+        )
+    ).first()
+    if found is None:  # pragma: no cover - impossible: create_event adds the host
+        raise NotFound(f"Event '{event_id}' has no host.")
+    return found
 
 
 def _use_invite(session: Session, invite: Invite) -> None:

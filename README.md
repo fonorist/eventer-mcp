@@ -97,12 +97,12 @@ Other user commands: `eventer-mcp user list` (ids and names, never tokens) and
 
 ## What it can do
 
-31 tools, 2 resources and 1 prompt.
+32 tools, 2 resources and 1 prompt.
 
 | Area | Tools |
 |---|---|
 | Events & invites | `create_event`, `list_my_events`, `get_event`, `update_event`, `create_invite`, `join_event` |
-| Guests | `list_guests`, `update_my_membership`, `remove_guest` |
+| Guests | `list_guests`, `update_my_membership`, `leave_event`, `remove_guest` |
 | Items & shopping | `add_item`, `update_item`, `claim_item` (sets your total; 0 = drop), `mark_item_done`, `reopen_item`, `delete_item`, `shopping_list` |
 | Expenses & settle-up | `add_expense`, `update_expense`, `delete_expense`, `list_expenses`, `record_payment`, `delete_payment`, `settle_up` |
 | Secret Santa | `santa_setup`, `santa_status`, `set_santa_participation`, `set_santa_wishlist`, `santa_draw`, `santa_reset`, `my_santa_target` |
@@ -130,6 +130,10 @@ eventer-mcp run --transport http
 - **Creating users:** `POST /admin/users` with header `X-Admin-Key` and `{"name": "Dana"}` →
   `{user_id, name, token}`. Plain HTTP, not an MCP tool, so no model can create users or see tokens.
   Off unless `EVENTER_ADMIN_KEY` (32+ characters) is set.
+- **Forgetting users:** `POST /admin/users/{user_id}/forget` (same key) ends the user's access for
+  good (their token dies first and can never be replaced) and takes them out of every event they're
+  a guest in. It doesn't erase them: their name and money stay in the books, so the others still see
+  who owes whom. Refused with nothing changed while they host an event. Errors carry a `code`.
 - **Health:** `GET /health` (no token, no database) for keep-alive pings.
 - **Transport:** stateless Streamable HTTP with JSON responses, so any number of instances can serve.
 

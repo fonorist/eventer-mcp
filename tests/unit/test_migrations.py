@@ -16,6 +16,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from pytest_check import check
 from sqlalchemy import Connection, Engine, inspect, text
 from sqlalchemy.engine import make_url
@@ -36,6 +37,24 @@ from eventer_mcp.services.events import create_event
 from eventer_mcp.services.users import create_user
 
 OUR_TABLES = sorted(table.name for table in SQLModel.metadata.sorted_tables)
+
+
+def _head() -> str | None:
+    """The newest migration's revision id (what every database ends up at)."""
+    with make_engine("sqlite://").connect() as connection:
+        return ScriptDirectory.from_config(alembic_config(connection)).get_current_head()
+
+
+HEAD = _head()
+
+
+def _make_pre_migration_database(engine: Engine) -> None:
+    """A database as create_all made it before migrations existed (up to task 6.2): the
+    tables of migration 0001 - NOT today's models, which have moved on since - and no
+    alembic_version table."""
+    with engine.begin() as connection:
+        command.upgrade(alembic_config(connection), BASELINE_REVISION)
+        connection.exec_driver_sql("DROP TABLE alembic_version")
 
 
 def _differences(engine: Engine) -> list[object]:
@@ -78,17 +97,46 @@ def test_a_database_from_before_migrations_is_adopted_and_keeps_its_data(
     """Up to task 6.2 the tables came from create_all: those ARE the first migration."""
     # Arrange - an old-style database with a user in it
     engine = make_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
-    SQLModel.metadata.create_all(engine)
-    with session_scope(engine) as session:
-        dana = create_user(session, "Dana").user.id
+    _make_pre_migration_database(engine)
+    with engine.begin() as connection:  # 0001's user table (no models: they've moved on)
+        connection.exec_driver_sql(
+            "INSERT INTO user (id, display_name, token_hash, is_local, created_at) "
+            "VALUES ('usr_dana00', 'Dana', 'hash-of-danas-token', 0, '2026-12-01 18:00:00')"
+        )
+    dana = "usr_dana00"
 
     # Act
     init_db(engine)
 
-    # Assert - marked as migrated (not created again), and Dana is still there
+    # Assert - adopted at 0001 and brought up to date (not created again), Dana still there
     with Session(engine) as session:
         users = session.exec(select(User.id)).all()
-    assert (_revision(engine), users) == (BASELINE_REVISION, [dana])
+    assert (_revision(engine), users) == (HEAD, [dana])
+
+
+def test_migration_0002_keeps_old_removals_as_removed_by_the_host(tmp_path: Path) -> None:
+    """Every removal before migration 0002 was the host's: left_themselves = false."""
+    # Arrange - a 0001 database with one removal in it
+    engine = make_engine(f"sqlite:///{(tmp_path / 'at-0001.db').as_posix()}")
+    with engine.begin() as connection:
+        command.upgrade(alembic_config(connection), BASELINE_REVISION)
+        for sql in (
+            "INSERT INTO user (id, display_name, token_hash, is_local, created_at) "
+            "VALUES ('usr_dana00', 'Dana', 'hash-of-danas-token', 0, '2026-12-01 18:00:00')",
+            "INSERT INTO event (id, title, event_date, currency, created_at) "
+            "VALUES ('evt_party0', 'Party', '2026-12-31', 'ILS', '2026-12-01 18:00:00')",
+            "INSERT INTO removedguest (event_id, user_id, removed_at) "
+            "VALUES ('evt_party0', 'usr_dana00', '2026-12-02 18:00:00')",
+        ):
+            connection.exec_driver_sql(sql)
+
+    # Act
+    init_db(engine)
+
+    # Assert - still there, as a removal
+    with engine.connect() as connection:
+        rows = connection.exec_driver_sql("SELECT user_id, left_themselves FROM removedguest").all()
+    assert (_revision(engine), [tuple(r) for r in rows]) == (HEAD, [("usr_dana00", 0)])
 
 
 def test_starting_again_changes_nothing() -> None:
@@ -101,7 +149,7 @@ def test_starting_again_changes_nothing() -> None:
 
     # Assert
     assert (_revision(engine), sorted(inspect(engine).get_table_names())) == (
-        BASELINE_REVISION,
+        HEAD,
         sorted([*OUR_TABLES, "alembic_version"]),
     )
 
@@ -324,7 +372,7 @@ def test_several_processes_migrating_one_new_sqlite_file_at_once_all_succeed(
     with check:
         assert [code for code, _ in results] == [0, 0, 0, 0], [err for _, err in results]
     with check:
-        assert _revision(make_engine(db_url)) == BASELINE_REVISION
+        assert _revision(make_engine(db_url)) == HEAD
 
 
 @pytest.mark.parametrize(
@@ -342,7 +390,7 @@ def test_an_old_database_missing_something_is_refused_and_left_alone(
     column existed must not be marked "up to date" (it would crash at the first query)."""
     # Arrange - an old-style database that lacks part of migration 0001's schema
     engine = make_engine(f"sqlite:///{(tmp_path / 'older.db').as_posix()}")
-    SQLModel.metadata.create_all(engine)
+    _make_pre_migration_database(engine)
     with engine.begin() as connection:
         connection.exec_driver_sql(make_it_old)
 
@@ -363,7 +411,7 @@ def test_the_cli_says_so_instead_of_a_traceback(
     # Arrange - the same too-old database behind DATABASE_URL
     db_file = tmp_path / "older.db"
     engine = make_engine(f"sqlite:///{db_file.as_posix()}")
-    SQLModel.metadata.create_all(engine)
+    _make_pre_migration_database(engine)
     with engine.begin() as connection:
         connection.exec_driver_sql("ALTER TABLE membership DROP COLUMN excludes")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
@@ -412,7 +460,7 @@ def test_two_servers_migrating_an_empty_postgres_at_once_both_succeed(postgres: 
         engine.dispose()
     with postgres.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
         admin.execute(text("DROP DATABASE eventer_migration_race"))  # leave nothing behind
-    assert (errors, revision) == ([], BASELINE_REVISION)
+    assert (errors, revision) == ([], HEAD)
 
 
 @pytest.mark.parametrize(("dialect", "compare"), [("postgresql", True), ("sqlite", False)])

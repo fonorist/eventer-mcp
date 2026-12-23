@@ -164,6 +164,7 @@ async def test_tool_hints_match_what_the_tools_do(app: Harness) -> None:
         "update_event": (False, True, True),
         "update_my_membership": (False, False, True),
         "remove_guest": (False, True, False),
+        "leave_event": (False, True, False),  # final: can't rejoin
         "add_item": (False, False, False),
         "update_item": (False, True, True),
         "claim_item": (False, False, True),  # sets your total: safe to retry
@@ -201,3 +202,72 @@ async def test_remove_guest_summary_uses_the_name(app: Harness) -> None:
 
     # Assert
     assert removed["summary"] == "Removed Dana from the event."
+
+
+async def test_a_guest_leaves_and_hears_what_happens_to_their_money(app: Harness) -> None:
+    # Arrange - Dana paid 90 for the two of them, then leaves
+    app.add_user("George")
+    app.add_user("Dana")
+    event = await app.ok("create_event", "George", title="Party", date="2026-12-31")
+    event_id = event["event"]["id"]
+    invite = await app.ok("create_invite", "George", event_id=event_id)
+    await app.ok("join_event", "Dana", invite_code=invite["code"])
+    await app.ok("add_expense", "Dana", event_id=event_id, amount="90", description="Cake")
+
+    # Act
+    left = await app.ok("leave_event", "Dana", event_id=event_id)
+    rejoin = await app.call("join_event", "Dana", invite_code=invite["code"])
+
+    # Assert
+    assert (
+        left["summary"] == "You left the event. Your money stays in settle_up: you're owed ₪45.00."
+    )
+    assert_tool_error(rejoin, "You left this event")
+
+
+async def test_join_event_names_the_host(app: Harness) -> None:
+    # Arrange
+    george = app.add_user("George")
+    app.add_user("Dana")
+    event = await app.ok("create_event", "George", title="Party", date="2026-12-31")
+    invite = await app.ok("create_invite", "George", event_id=event["event"]["id"])
+
+    # Act
+    joined = await app.ok("join_event", "Dana", invite_code=invite["code"])
+
+    # Assert
+    assert joined["host_user_id"] == george
+
+
+@pytest.mark.parametrize(
+    ("exclusions", "santa_words"),
+    [
+        ([], " Secret Santa was drawn again for everyone still taking part."),
+        (
+            [["George", "Alex"]],
+            " The Secret Santa draw was cleared (no new circle was possible); the host can redraw.",
+        ),
+    ],
+    ids=["redrawn", "cleared"],
+)
+async def test_leaving_a_drawn_round_says_what_happened_to_santa(
+    app: Harness, exclusions: list[list[str]], santa_words: str
+) -> None:
+    # Arrange - four people drawn; with George and Alex excluded from each other, no
+    # circle of the three left is possible once Dana leaves
+    for name in ("George", "Dana", "Alex", "Maya"):
+        app.add_user(name)
+    event = await app.ok("create_event", "George", title="Party", date="2026-12-31")
+    event_id = event["event"]["id"]
+    invite = await app.ok("create_invite", "George", event_id=event_id)
+    for name in ("Dana", "Alex", "Maya"):
+        await app.ok("join_event", name, invite_code=invite["code"])
+    pairs = [[app.ids[a], app.ids[b]] for a, b in exclusions]
+    await app.ok("santa_setup", "George", event_id=event_id, exclusions=pairs)
+    await app.ok("santa_draw", "George", event_id=event_id)
+
+    # Act
+    left = await app.ok("leave_event", "Dana", event_id=event_id)
+
+    # Assert - nothing about money (she had none), only what Santa did
+    assert left["summary"] == "You left the event." + santa_words

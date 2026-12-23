@@ -136,7 +136,7 @@ def _list_users() -> int:
 
     from eventer_mcp.config import load_settings
     from eventer_mcp.db import make_engine, session_scope
-    from eventer_mcp.services.users import list_users
+    from eventer_mcp.services.users import UserRow, list_users
 
     database_url = load_settings().database_url
     url = make_url(database_url)
@@ -145,29 +145,32 @@ def _list_users() -> int:
         and url.database not in (None, "", ":memory:")
         and not Path(url.database).exists()
     )
-    rows: list[tuple[str, str, bool]] = []
+    rows: list[UserRow] = []
     engine = None if missing_file else make_engine(database_url)
     if engine is not None and inspect(engine).has_table("user"):
         with session_scope(engine) as session:
-            rows = [(u.id, u.display_name, u.is_local) for u in list_users(session)]
+            rows = list_users(session)
     if not rows:
         print("No users yet. Create one with: eventer-mcp user create --name <name>")
-    for user_id, name, is_local in rows:
-        print(f"{user_id}  {name}" + ("  (local user, stdio without a token)" if is_local else ""))
+    for row in rows:
+        note = "  (local user, stdio without a token)" if row.is_local else ""
+        if row.forgotten:
+            note = "  (forgotten: no access)"
+        print(f"{row.id}  {row.display_name}{note}")
     return 0
 
 
 def _rotate_token(user_id: str) -> int:
     """Replace a user's token and print the new one ONCE; the old one is dead from now."""
     from eventer_mcp.db import session_scope
-    from eventer_mcp.errors import NotFound
+    from eventer_mcp.errors import Conflict, NotFound
     from eventer_mcp.services.users import rotate_token
 
     try:
         with session_scope(_engine()) as session:
             new = rotate_token(session, user_id)
             name, token = new.user.display_name, new.token
-    except NotFound as error:
+    except (NotFound, Conflict) as error:  # unknown, or forgotten
         print(f"Error: {error}", file=sys.stderr)
         return 1
 

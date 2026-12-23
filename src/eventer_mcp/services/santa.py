@@ -411,7 +411,8 @@ def my_santa_target(session: Session, actor_id: str, event_id: str) -> SantaTarg
 
 
 def on_member_removed(session: Session, event_id: str, user_id: str) -> Redraw | None:
-    """Called by remove_guest BEFORE the membership row is deleted.
+    """Called when someone stops being in the event (guests._drop_member: remove_guest,
+    leave_event, leave_all) BEFORE the membership row is deleted.
 
     Forgets the person's Santa data (opt-out/wishlist row, exclusions). If they were in
     the current round, everyone else taking part gets a fresh circle (or the draw is
