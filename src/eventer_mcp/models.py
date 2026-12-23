@@ -181,12 +181,18 @@ class Membership(SQLModel, table=True):
 
 
 class RemovedGuest(SQLModel, table=True):
-    """People the host removed from an event. join_event refuses them, so a removed
-    guest can't simply come back with an invite code everyone else still uses."""
+    """People who are no longer in an event: the host removed them, or they left.
+
+    join_event refuses them either way, so nobody simply comes back with an invite code
+    everyone else still uses. Their money stays in the books (expenses.py reads this table).
+    """
 
     event_id: str = Field(foreign_key="event.id", primary_key=True)
     user_id: str = Field(foreign_key="user.id", primary_key=True)
     removed_at: datetime = _timestamp()
+    # True = they left themselves (leave_event, or the admin "forget"); False = the host
+    # removed them. Only changes what join_event says (migration 0002).
+    left_themselves: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
 
 
 class Item(SQLModel, table=True):

@@ -95,6 +95,7 @@ class JoinedEvent(BaseModel):
     summary: str
     event: EventOut
     already_member: bool
+    host_user_id: str  # who hosts it (an agent can tell the host who joined)
 
 
 class GuestsResult(BaseModel):
@@ -580,6 +581,23 @@ def removed_guest_money(name: str, net_minor: int, currency: str) -> str:
     if net_minor < 0:
         return f"{name} still owes {amount}; it stays in settle_up."
     return f"{name} is still owed {amount}; it stays in settle_up."
+
+
+def santa_after_removal(redraw: str | None, *, host_view: bool) -> str:
+    """What a removal / leave did to a drawn Secret Santa round ('' if nothing)."""
+    if redraw == "redrawn":
+        tail = " - each person should check my_santa_target again." if host_view else "."
+        return " Secret Santa was drawn again for everyone still taking part" + tail
+    if redraw == "cleared":
+        if host_view:
+            return (
+                " A new Secret Santa circle isn't possible with the current exclusions, so"
+                " the draw was cleared - fix the exclusions and run santa_draw again."
+            )
+        return (
+            " The Secret Santa draw was cleared (no new circle was possible); the host can redraw."
+        )
+    return ""
 
 
 def balance_words(net_minor: int, currency: str) -> str:

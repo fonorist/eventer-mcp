@@ -1,4 +1,4 @@
-"""HTTP routes beside /mcp: /health and POST /admin/users (admin.py)."""
+"""HTTP routes beside /mcp: /health, POST /admin/users and its /forget (admin.py)."""
 
 import logging
 
@@ -139,3 +139,136 @@ def test_a_short_admin_key_is_refused_at_startup() -> None:
     # Act + Assert - 31 characters could be guessed: don't even start
     with pytest.raises(ValueError, match="at least 32 characters"):
         check_admin_key("x" * 31)
+
+
+# --- POST /admin/users/{user_id}/forget (task 6.7, Project 2's /forget) -------------
+
+ADMIN = {ADMIN_HEADER: ADMIN_KEY}
+
+
+async def _new_user(http_raw: httpx2.AsyncClient, name: str) -> dict[str, str]:
+    response = await http_raw.post("/admin/users", json={"name": name}, headers=ADMIN)
+    return response.json()
+
+
+async def _party_with(
+    http_raw: httpx2.AsyncClient, http_connect: Connect, guest_token: str
+) -> tuple[dict[str, str], str]:
+    """George's party with the guest joined: (George as created, event id)."""
+    george = await _new_user(http_raw, "George")
+    async with http_connect(george["token"]) as host:
+        made = await host.call_tool("create_event", {"title": "Party", "date": "2026-12-31"})
+        event_id = made.structured_content["event"]["id"]  # type: ignore[index]
+        invite = await host.call_tool("create_invite", {"event_id": event_id})
+    code = invite.structured_content["code"]  # type: ignore[index]
+    async with http_connect(guest_token) as guest:
+        joined = await guest.call_tool("join_event", {"invite_code": code})
+    assert not joined.is_error
+    return george, event_id
+
+
+async def test_forget_takes_the_user_out_and_their_token_stops_working(
+    http_raw: httpx2.AsyncClient, http_connect: Connect
+) -> None:
+    # Arrange
+    dana = await _new_user(http_raw, "Dana")
+    george, event_id = await _party_with(http_raw, http_connect, dana["token"])
+
+    # Act
+    response = await http_raw.post(f"/admin/users/{dana['user_id']}/forget", headers=ADMIN)
+
+    # Assert - 200 with what she left; her token is refused; George no longer sees her
+    after = await http_raw.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        headers={"Authorization": f"Bearer {dana['token']}", "Accept": "application/json"},
+    )
+    async with http_connect(george["token"]) as host:
+        seen = await host.call_tool("list_guests", {"event_id": event_id})
+    names = [g["display_name"] for g in seen.structured_content["guests"]]  # type: ignore[index]
+    with check:
+        assert response.status_code == 200
+    with check:
+        assert response.json() == {
+            "user_id": dana["user_id"],
+            "left": [{"event_id": event_id, "title": "Party", "santa": None}],
+        }
+    with check:
+        assert response.headers["cache-control"] == "no-store"
+    with check:
+        assert after.status_code == 401
+    with check:
+        assert names == ["George"]
+
+
+async def test_forget_twice_is_harmless(http_raw: httpx2.AsyncClient) -> None:
+    # Arrange
+    dana = await _new_user(http_raw, "Dana")
+    await http_raw.post(f"/admin/users/{dana['user_id']}/forget", headers=ADMIN)
+
+    # Act
+    again = await http_raw.post(f"/admin/users/{dana['user_id']}/forget", headers=ADMIN)
+
+    # Assert
+    assert (again.status_code, again.json()["left"]) == (200, [])
+
+
+async def test_forget_refuses_a_host_and_changes_nothing(
+    http_raw: httpx2.AsyncClient, http_connect: Connect
+) -> None:
+    # Arrange - George hosts a party
+    dana = await _new_user(http_raw, "Dana")
+    george, event_id = await _party_with(http_raw, http_connect, dana["token"])
+
+    # Act
+    response = await http_raw.post(f"/admin/users/{george['user_id']}/forget", headers=ADMIN)
+
+    # Assert - 409 naming the event; his token still works and Dana is still a guest
+    async with http_connect(george["token"]) as host:
+        seen = await host.call_tool("list_guests", {"event_id": event_id})
+    names = [g["display_name"] for g in seen.structured_content["guests"]]  # type: ignore[index]
+    with check:
+        assert response.status_code == 409
+    with check:
+        assert event_id in response.json()["error"]
+    with check:
+        assert names == ["George", "Dana"]
+
+
+async def test_forget_an_unknown_user_is_404(http_raw: httpx2.AsyncClient) -> None:
+    # Act
+    response = await http_raw.post("/admin/users/usr_nobody/forget", headers=ADMIN)
+
+    # Assert
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("headers", [{}, {ADMIN_HEADER: "wrong"}], ids=["no_key", "wrong_key"])
+async def test_forget_needs_the_admin_key(
+    http_raw: httpx2.AsyncClient, headers: dict[str, str]
+) -> None:
+    # Arrange
+    dana = await _new_user(http_raw, "Dana")
+
+    # Act
+    response = await http_raw.post(f"/admin/users/{dana['user_id']}/forget", headers=headers)
+
+    # Assert
+    assert response.status_code == 401
+
+
+async def test_forget_logs_the_id_only(
+    http_raw: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    dana = await _new_user(http_raw, "Dana")
+    caplog.set_level(logging.INFO, logger="eventer_mcp.admin")
+
+    # Act
+    await http_raw.post(f"/admin/users/{dana['user_id']}/forget", headers=ADMIN)
+
+    # Assert
+    with check:
+        assert f"Admin forgot user {dana['user_id']} (left 0 event(s))" in caplog.text
+    with check:
+        assert dana["token"] not in caplog.text

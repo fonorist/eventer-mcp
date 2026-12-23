@@ -199,7 +199,10 @@ def register(mcp: MCPServer) -> None:
                 else f"You joined '{out.title}' on {out.date} ({out.id})."
             )
             return schemas.JoinedEvent(
-                summary=summary, event=out, already_member=result.already_member
+                summary=summary,
+                event=out,
+                already_member=result.already_member,
+                host_user_id=result.host_user_id,
             )
 
         return run_tool(action)
@@ -284,16 +287,29 @@ def register(mcp: MCPServer) -> None:
                 summary += " " + schemas.removed_guest_money(
                     removal.name, removal.net_minor, removal.currency
                 )
-            if removal.santa_redraw == "redrawn":
+            summary += schemas.santa_after_removal(removal.santa_redraw, host_view=True)
+            return schemas.DoneResult(summary=summary)
+
+        return run_tool(action)
+
+    @mcp.tool(title="Leave event", annotations=REMOVES)
+    def leave_event(event_id: EventId) -> schemas.DoneResult:
+        """Leave an event you're a guest in. This is FINAL: you can't rejoin it later.
+
+        Your claimed items become open again. If you were in a drawn Secret Santa round,
+        everyone else gets a new person. Your expenses, shares and payments stay in the
+        books. The host can't leave. Always confirm with the user before calling.
+        """
+
+        def action(session: Session, actor_id: str) -> schemas.DoneResult:
+            removal = guests.leave_event(session, actor_id, event_id)
+            summary = "You left the event."
+            if removal.net_minor:
                 summary += (
-                    " Secret Santa was drawn again for everyone still taking part - each"
-                    " person should check my_santa_target again."
+                    f" Your money stays in settle_up: "
+                    f"{schemas.balance_words(removal.net_minor, removal.currency)}."
                 )
-            elif removal.santa_redraw == "cleared":
-                summary += (
-                    " A new Secret Santa circle isn't possible with the current exclusions, so"
-                    " the draw was cleared - fix the exclusions and run santa_draw again."
-                )
+            summary += schemas.santa_after_removal(removal.santa_redraw, host_view=False)
             return schemas.DoneResult(summary=summary)
 
         return run_tool(action)

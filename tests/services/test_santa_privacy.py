@@ -28,7 +28,7 @@ from sqlmodel import Session
 from eventer_mcp.errors import Conflict
 from eventer_mcp.services import santa
 from eventer_mcp.services.events import list_my_events
-from eventer_mcp.services.guests import list_guests, remove_guest
+from eventer_mcp.services.guests import leave_event, list_guests, remove_guest
 from eventer_mcp.services.items import add_item, claim_item
 from eventer_mcp.services.overview import (
     EventOverview,
@@ -247,15 +247,18 @@ def test_circle_after_an_opt_out_does_not_depend_on_the_old_circle(
     assert (new_a, without_time(seen_a)) == (new_b, without_time(seen_b))
 
 
+@pytest.mark.parametrize("how", ["removed", "left"])
 def test_circle_after_a_removal_does_not_depend_on_the_old_circle(
     session: Session,
     new_user: NewUser,
     new_event: NewEvent,
     add_guest: AddGuest,
     monkeypatch: pytest.MonkeyPatch,
+    how: str,
 ) -> None:
     """Two events with the same five people and different circles; the same person
-    is removed from both, with the same randomness -> the same new circle."""
+    is removed from both (or leaves both, task 6.7), with the same randomness -> the
+    same new circle."""
     # Arrange
     people = [new_user(n) for n in ("George", "Dana", "Alex", "Maya", "Eli")]
     events = [new_event(people[0]) for _ in range(2)]
@@ -270,7 +273,10 @@ def test_circle_after_a_removal_does_not_depend_on_the_old_circle(
     new_circles = []
     for event in events:
         monkeypatch.setattr(santa, "_secure_rng", random.Random(9))
-        remove_guest(session, people[0], event, people[3])
+        if how == "removed":
+            remove_guest(session, people[0], event, people[3])
+        else:
+            leave_event(session, people[3], event)
         new_circles.append(pairs_of(session, event))
 
     # Assert

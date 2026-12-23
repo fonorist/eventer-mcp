@@ -1,16 +1,18 @@
-"""Users: create them, find them by token, replace a token, and the auto-created local user.
+"""Users: create them, find them by token, replace a token, forget them, and the local user.
 
-These are admin actions (the CLI, and Project 2's admin endpoint POST /admin/users), not tools:
-no model can create users or change anyone's token.
+These are admin actions (the CLI, and Project 2's admin endpoints under /admin/users), not
+tools: no model can create users, change anyone's token or forget anyone.
 """
 
 from dataclasses import dataclass
 
 from sqlmodel import Session, col, select
 
-from eventer_mcp.errors import NotFound
-from eventer_mcp.models import NAME_MAX, User
+from eventer_mcp.errors import Conflict, NotFound
+from eventer_mcp.models import NAME_MAX, Event, Membership, Role, User
+from eventer_mcp.services import guests
 from eventer_mcp.services._validate import clean_text
+from eventer_mcp.services.santa import Redraw
 from eventer_mcp.tokens import hash_token, new_token
 
 LOCAL_USER_NAME = "Me"
@@ -49,6 +51,53 @@ def rotate_token(session: Session, user_id: str) -> NewUser:
     session.add(user)
     session.flush()
     return NewUser(user=user, token=token)
+
+
+@dataclass(frozen=True)
+class LeftEvent:
+    """One event a forgotten user was taken out of."""
+
+    event_id: str
+    title: str
+    santa_redraw: Redraw | None  # 'redrawn' / 'cleared' if they were in a drawn round
+
+
+def forget_user(session: Session, user_id: str) -> list[LeftEvent]:
+    """Project 2's /forget: the user leaves every event they're a guest in, and their
+    token stops working. FINAL (decided 2026-12-22): leaving works as in leave_event
+    (claims dropped, Santa data gone, money stays in the books by name), and nothing
+    can bring the token back. The user row stays: the books still need the name.
+
+    Refused, with nothing changed, while they HOST an event (an event can't lose its
+    host): Conflict naming those events. Calling it again is harmless (nothing left
+    to leave; the token was already dead).
+    """
+    user = session.get(User, user_id)
+    if user is None:
+        raise NotFound(f"No user '{user_id}'.")
+    rows = session.exec(
+        select(Membership, Event)
+        .join(Event, col(Event.id) == col(Membership.event_id))
+        .where(Membership.user_id == user_id)
+        # One fixed order: two forgets touching the same events take the per-event
+        # (Santa, membership) locks in the same order, so they can't deadlock.
+        .order_by(col(Membership.event_id))
+    ).all()
+    hosted = [f"'{event.title}' ({event.id})" for m, event in rows if m.role == Role.HOST]
+    if hosted:
+        raise Conflict(
+            f"This user hosts {', '.join(hosted)}. An event can't lose its host, "
+            "so nothing was changed."
+        )
+    left = []
+    for _, event in rows:
+        removal = guests.leave_event(session, user_id, event.id)
+        left.append(LeftEvent(event.id, event.title, removal.santa_redraw))
+    # A fresh random token nobody ever sees: the old one stops matching at once.
+    user.token_hash = hash_token(new_token())
+    session.add(user)
+    session.flush()
+    return left
 
 
 def list_users(session: Session) -> list[User]:
