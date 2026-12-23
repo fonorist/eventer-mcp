@@ -5,7 +5,7 @@ Privacy rule: if you're not a member, an event does not exist for you. Missing a
 """
 
 from sqlalchemy import update
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col
 
 from eventer_mcp.errors import Forbidden, NotFound
 from eventer_mcp.models import Event, Membership, Role
@@ -46,18 +46,6 @@ def require_member_locked(session: Session, event_id: str, actor_id: str) -> Mem
         raise _event_not_found(event_id)
     session.refresh(membership)  # the session may hold a copy from before the lock
     return membership
-
-
-def host_id(session: Session, event_id: str) -> str:
-    """The user id of the event's host (every event has exactly one: one_host_per_event)."""
-    found = session.exec(
-        select(Membership.user_id).where(
-            Membership.event_id == event_id, Membership.role == Role.HOST
-        )
-    ).first()
-    if found is None:  # pragma: no cover - impossible: create_event adds the host
-        raise _event_not_found(event_id)
-    return found
 
 
 def require_host(session: Session, event_id: str, actor_id: str) -> Event:

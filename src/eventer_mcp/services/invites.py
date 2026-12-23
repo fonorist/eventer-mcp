@@ -10,7 +10,7 @@ from eventer_mcp import ids, labels
 from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound, RateLimited
 from eventer_mcp.models import DIETARY_MAX, Event, Invite, Membership, RemovedGuest, Role, utcnow
 from eventer_mcp.ratelimit import FailureLimiter
-from eventer_mcp.services._perms import get_membership, host_id, require_host
+from eventer_mcp.services._perms import get_membership, require_host
 from eventer_mcp.services._validate import clean_optional_text
 
 DEFAULT_EXPIRY_DAYS = 30
@@ -168,7 +168,7 @@ def join_event(
             event=event,
             membership=existing,
             already_member=True,
-            host_user_id=host_id(session, event.id),
+            host_user_id=_host_of(session, event.id),
         )
 
     if invite.expires_at <= utcnow():
@@ -188,8 +188,21 @@ def join_event(
         event=event,
         membership=membership,
         already_member=False,
-        host_user_id=host_id(session, event.id),
+        host_user_id=_host_of(session, event.id),
     )
+
+
+def _host_of(session: Session, event_id: str) -> str:
+    """The user id of the event's host (one indexed lookup; every event has exactly one:
+    one_host_per_event). Returned by join_event so an agent can tell the host who joined."""
+    found = session.exec(
+        select(Membership.user_id).where(
+            Membership.event_id == event_id, Membership.role == Role.HOST
+        )
+    ).first()
+    if found is None:  # pragma: no cover - impossible: create_event adds the host
+        raise NotFound(f"Event '{event_id}' has no host.")
+    return found
 
 
 def _use_invite(session: Session, invite: Invite) -> None:

@@ -101,6 +101,9 @@ class User(SQLModel, table=True):
     # True for the one auto-created local user in stdio mode ("Me").
     is_local: bool = Field(default=False)
     created_at: datetime = _timestamp()
+    # Set by the admin "forget" (users.end_access): their token is dead and can never be
+    # replaced (rotate_token refuses). The row stays - the books still need the name.
+    forgotten_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
 
 
 class Event(SQLModel, table=True):

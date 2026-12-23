@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import overload
 
 from sqlmodel import Session, col, select
 
@@ -153,24 +154,79 @@ def leave_event(session: Session, actor_id: str, event_id: str) -> Removal:
     )
 
 
+@dataclass(frozen=True)
+class Departure:
+    """One event someone was taken out of by leave_all."""
+
+    event_id: str
+    title: str
+    santa_redraw: santa.Redraw | None  # 'redrawn' / 'cleared' if they were in a drawn round
+
+
+def leave_all(session: Session, user_id: str) -> list[Departure]:
+    """Take `user_id` out of every event they're a GUEST in (the admin "forget",
+    users.forget_user, which first refuses hosts). Same steps and the same finality as
+    leave_event, one event at a time in event-id order: two of these touching the same
+    events take the per-event locks in the same order, so they can't deadlock.
+
+    An event they stop being in meanwhile (the host removes them at this very moment)
+    is skipped, not an error: either way they're out of it.
+    """
+    rows = session.exec(
+        select(Membership, Event)
+        .join(Event, col(Event.id) == col(Membership.event_id))
+        .where(Membership.user_id == user_id, Membership.role == Role.GUEST)
+        .order_by(col(Membership.event_id))
+    ).all()
+    departures = []
+    for _, event in rows:
+        removal = _drop_member(session, event, user_id, left_themselves=True, gone=None)
+        if removal is not None:
+            departures.append(Departure(event.id, event.title, removal.santa_redraw))
+    return departures
+
+
+@overload
 def _drop_member(
     session: Session, event: Event, user_id: str, *, left_themselves: bool, gone: NotFound
-) -> Removal:
-    """Take `user_id` out of the event (remove_guest and leave_event share this).
+) -> Removal: ...
+@overload
+def _drop_member(
+    session: Session, event: Event, user_id: str, *, left_themselves: bool, gone: None
+) -> Removal | None: ...
+def _drop_member(
+    session: Session,
+    event: Event,
+    user_id: str,
+    *,
+    left_themselves: bool,
+    gone: NotFound | None,
+) -> Removal | None:
+    """Take `user_id` out of the event (remove_guest, leave_event and leave_all share this).
 
     Lock order Santa -> membership -> items, as everywhere. The membership is checked
     again UNDER its lock: if the person is removed / leaves at this very moment from
-    another request, this one waits, then raises `gone` (and rolls back) instead of
-    deleting a row that's already gone (a raw database error) or adding a second
-    removed-list entry.
+    another request, this one waits, then raises `gone` (None: returns None, nothing
+    done) instead of deleting a row that's already gone (a raw database error) or adding
+    a second removed-list entry.
+
+    The Santa step runs BEFORE that check (Santa lock first, by the lock order): the
+    losing request in such a race may redraw the circle and only then find the person
+    gone. That's harmless: raising rolls its whole transaction back, redraw included -
+    and in the None case the winner already took them out of the round, so this one
+    sees nothing to redraw.
     """
     user = session.get(User, user_id)
     name = user.display_name if user else user_id
     redraw = santa.on_member_removed(session, event.id, user_id)  # before the membership goes
     if not lock_membership(session, event.id, user_id):
+        if gone is None:
+            return None
         raise gone
     membership = get_membership(session, event.id, user_id)
     if membership is None:  # pragma: no cover - can't happen while we hold the lock
+        if gone is None:
+            return None
         raise gone
     # Membership FIRST, claims after: deleting the row locks it, so a claim being made at
     # this moment either finishes first (and its claim is dropped below) or waits and then

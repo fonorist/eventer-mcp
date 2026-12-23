@@ -171,7 +171,7 @@ def _save_shares(
         if excess and not current:
             removed = ", ".join(sorted(_names(session, set(people) - members).values()))
             raise InvalidInput(
-                f"This would raise the share of {removed}, who was removed from the event and "
+                f"This would raise the share of {removed}, who is no longer in the event and "
                 "can't see it. Exclude them or keep their share (or ask the host)."
             )
         if excess:
@@ -302,7 +302,7 @@ def _checked_ids(
         if user_id in in_books(session, event_id):  # a removed guest: say why
             name = _names(session, [user_id]).get(user_id, user_id)
             raise InvalidInput(
-                f"{field}: {name} was removed from the event and can't be given new shares."
+                f"{field}: {name} is no longer in the event and can't be given new shares."
             )
         raise InvalidInput(f"{field}: '{user_id}' isn't in this event. Use list_guests for ids.")
     return unique
@@ -572,7 +572,7 @@ def record_payment(
         if amount_minor > owed:
             name = _names(session, [receiver]).get(receiver, receiver)
             raise InvalidInput(
-                f"{name} was removed from the event; you can only pay back what they're "
+                f"{name} is no longer in the event; you can only pay back what they're "
                 f"still owed ({format_amount(owed, event.currency)})."
             )
     payment = Payment(
@@ -600,7 +600,9 @@ def delete_payment(session: Session, actor_id: str, payment_id: str) -> PaymentV
         # Deleting a removed guest's payment would raise their debt where they can't see
         # it (review 2026-12-02): the receiver's "it never arrived" needs the host now.
         name = _names(session, [payment.from_user]).get(payment.from_user, payment.from_user)
-        raise Forbidden(f"{name} was removed; only the host can delete their payments.")
+        raise Forbidden(
+            f"{name} is no longer in the event; only the host can delete their payments."
+        )
     event = session.get(Event, payment.event_id)
     if event is None:  # pragma: no cover - impossible: membership exists
         raise LookupError(f"Event {payment.event_id} is missing")

@@ -735,7 +735,7 @@ def test_new_expense_cannot_charge_a_removed_guest(session: Session, party: Part
     remove_guest(session, party["george"], party["event"], party["dana"])
 
     # Act + Assert
-    with pytest.raises(InvalidInput, match="was removed"):
+    with pytest.raises(InvalidInput, match="is no longer in the event"):
         expenses.add_expense(
             session,
             party["alex"],
@@ -764,7 +764,7 @@ def test_editing_cannot_add_a_removed_guest_to_an_expense(session: Session, part
     remove_guest(session, party["george"], party["event"], party["dana"])
 
     # Act + Assert
-    with pytest.raises(InvalidInput, match="was removed"):
+    with pytest.raises(InvalidInput, match="is no longer in the event"):
         expenses.update_expense(session, party["alex"], expense_id, split_among=[party["dana"]])
 
 
@@ -918,7 +918,7 @@ def test_receiver_cant_delete_a_removed_guests_payment(session: Session, party: 
     remove_guest(session, party["george"], party["event"], party["dana"])
 
     # Act + Assert
-    with pytest.raises(Forbidden, match="Dana was removed; only the host"):
+    with pytest.raises(Forbidden, match="Dana is no longer in the event; only the host"):
         expenses.delete_payment(session, party["alex"], payment_id)
 
 

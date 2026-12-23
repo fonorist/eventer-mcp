@@ -1,7 +1,9 @@
-"""Leaving an event (guests.leave_event) and the admin "forget" (users.forget_user).
+"""Leaving an event (guests.leave_event) and the admin "forget": users.end_access (the
+token dies, committed first) then guests.leave_all (out of every guest event).
 
 Decided 2026-12-22 (George): leaving is FINAL like a removal; a drawn Santa round gets
-a fresh circle; forgetting someone who hosts an event is refused with nothing changed.
+a fresh circle; forgetting someone who hosts an event is refused with nothing changed;
+a forgotten user's name stays in the books.
 """
 
 import pytest
@@ -12,7 +14,13 @@ from eventer_mcp.errors import Conflict, Forbidden, InvalidInput, NotFound
 from eventer_mcp.models import Claim, Membership, RemovedGuest, SantaPair
 from eventer_mcp.services import balances, expenses, guests, invites, items, santa
 from eventer_mcp.services.events import list_my_events
-from eventer_mcp.services.users import create_user, find_user_by_token, forget_user
+from eventer_mcp.services.users import (
+    create_user,
+    end_access,
+    find_user_by_token,
+    list_users,
+    rotate_token,
+)
 
 from .helpers import AddGuest, NewEvent, NewUser, Party
 
@@ -145,7 +153,7 @@ def test_leaving_a_drawn_round_gives_everyone_else_a_fresh_circle(
         assert (set(pairs), set(pairs.values())) == (still_in, still_in)
 
 
-# --- forget_user (admin: Project 2's /forget) ---------------------------------------
+# --- the admin "forget": end_access + leave_all -------------------------------------
 
 
 def test_forget_takes_the_user_out_of_every_event_and_kills_the_token(
@@ -159,11 +167,12 @@ def test_forget_takes_the_user_out_of_every_event_and_kills_the_token(
         add_guest(event_id, dana)
 
     # Act
-    left = forget_user(session, dana)
+    end_access(session, dana)
+    left = guests.leave_all(session, dana)
 
     # Assert
     with check:
-        assert [e.event_id for e in left] == events
+        assert [d.event_id for d in left] == events
     with check:
         assert list_my_events(session, dana) == []
     with check:
@@ -180,11 +189,11 @@ def test_forget_refuses_a_host_and_changes_nothing(
     other = new_event(new_user("George"))
     add_guest(other, dana)
 
-    # Act
+    # Act + Assert
     with pytest.raises(Conflict) as refused:
-        forget_user(session, dana)
+        end_access(session, dana)
 
-    # Assert - names her event; still in both; her token still works
+    # Assert - names her event; still in both; her token still works; not marked
     memberships = session.exec(select(Membership.event_id).where(Membership.user_id == dana)).all()
     with check:
         assert hers in str(refused.value)
@@ -192,14 +201,18 @@ def test_forget_refuses_a_host_and_changes_nothing(
         assert sorted(memberships) == sorted([hers, other])
     with check:
         assert find_user_by_token(session, dana_new.token) is not None
+    with check:
+        assert dana_new.user.forgotten_at is None
 
 
 def test_forget_twice_is_harmless(session: Session, party: Party) -> None:
     # Arrange
-    forget_user(session, party["dana"])
+    end_access(session, party["dana"])
+    guests.leave_all(session, party["dana"])
 
     # Act
-    again = forget_user(session, party["dana"])
+    end_access(session, party["dana"])
+    again = guests.leave_all(session, party["dana"])
 
     # Assert
     assert again == []
@@ -208,7 +221,44 @@ def test_forget_twice_is_harmless(session: Session, party: Party) -> None:
 def test_forget_an_unknown_user_says_not_found(session: Session) -> None:
     # Act + Assert
     with pytest.raises(NotFound):
-        forget_user(session, "usr_nobody")
+        end_access(session, "usr_nobody")
+
+
+def test_a_forgotten_users_access_cannot_come_back(session: Session, party: Party) -> None:
+    """Review of PR #9: rotate-token used to hand a forgotten user a working token."""
+    # Arrange
+    end_access(session, party["dana"])
+
+    # Act + Assert
+    with pytest.raises(Conflict, match="was forgotten"):
+        rotate_token(session, party["dana"])
+
+
+def test_user_list_marks_forgotten_users(session: Session, party: Party) -> None:
+    # Arrange
+    end_access(session, party["dana"])
+
+    # Act
+    rows = {row.id: row.forgotten for row in list_users(session)}
+
+    # Assert
+    assert rows == {party["george"]: False, party["dana"]: True, party["alex"]: False}
+
+
+def test_forget_keeps_the_name_in_the_books(session: Session, party: Party) -> None:
+    """Decided 2026-12-22: the others still need to see who owes whom."""
+    # Arrange - Dana paid 90 for the three of them
+    expenses.add_expense(session, party["dana"], party["event"], amount="90", description="Cake")
+
+    # Act
+    end_access(session, party["dana"])
+    guests.leave_all(session, party["dana"])
+
+    # Assert
+    books = balances.settle_up(session, party["george"], party["event"])
+    assert [(b.name, b.in_event) for b in books.balances if b.user_id == party["dana"]] == [
+        ("Dana", False)
+    ]
 
 
 def test_join_tells_who_the_host_is(session: Session, party: Party, new_user: NewUser) -> None:
@@ -216,9 +266,19 @@ def test_join_tells_who_the_host_is(session: Session, party: Party, new_user: Ne
     code = invites.create_invite(session, party["george"], party["event"]).invite.code
     eli = new_user("Eli")
 
-    # Act - a new member, and one who was already in
+    # Act
     joined = invites.join_event(session, eli, code)
+
+    # Assert
+    assert joined.host_user_id == party["george"]
+
+
+def test_join_again_tells_who_the_host_is_too(session: Session, party: Party) -> None:
+    # Arrange
+    code = invites.create_invite(session, party["george"], party["event"]).invite.code
+
+    # Act - Dana is already in
     again = invites.join_event(session, party["dana"], code)
 
     # Assert
-    assert (joined.host_user_id, again.host_user_id) == (party["george"], party["george"])
+    assert (again.already_member, again.host_user_id) == (True, party["george"])

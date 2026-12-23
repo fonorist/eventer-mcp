@@ -130,9 +130,10 @@ eventer-mcp run --transport http
 - **Creating users:** `POST /admin/users` with header `X-Admin-Key` and `{"name": "Dana"}` →
   `{user_id, name, token}`. Plain HTTP, not an MCP tool, so no model can create users or see tokens.
   Off unless `EVENTER_ADMIN_KEY` (32+ characters) is set.
-- **Forgetting users:** `POST /admin/users/{user_id}/forget` (same key) takes the user out of every
-  event they're a guest in and kills their token, for a "delete my data" command. Their money stays
-  in the books by name. Refused with nothing changed while they host an event.
+- **Forgetting users:** `POST /admin/users/{user_id}/forget` (same key) ends the user's access for
+  good (their token dies first and can never be replaced) and takes them out of every event they're
+  a guest in. It doesn't erase them: their name and money stay in the books, so the others still see
+  who owes whom. Refused with nothing changed while they host an event. Errors carry a `code`.
 - **Health:** `GET /health` (no token, no database) for keep-alive pings.
 - **Transport:** stateless Streamable HTTP with JSON responses, so any number of instances can serve.
 

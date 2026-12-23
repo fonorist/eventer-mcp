@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from alembic import command
 from pytest_check import check
 from sqlalchemy import inspect
 from sqlmodel import Session
@@ -11,8 +12,13 @@ from sqlmodel import Session
 import eventer_mcp
 from eventer_mcp import cli, runtime
 from eventer_mcp.app import mcp
-from eventer_mcp.db import init_db, make_engine, session_scope
-from eventer_mcp.services.users import find_user_by_token, get_or_create_local_user
+from eventer_mcp.db import alembic_config, init_db, make_engine, session_scope
+from eventer_mcp.services.users import (
+    create_user,
+    end_access,
+    find_user_by_token,
+    get_or_create_local_user,
+)
 
 
 def test_package_has_version() -> None:
@@ -285,6 +291,53 @@ def test_cli_user_list_marks_the_local_user(
 
     # Assert
     assert capsys.readouterr().out.rstrip().endswith("Me  (local user, stdio without a token)")
+
+
+def test_cli_user_list_marks_forgotten_users_and_rotate_refuses_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review of PR #9: a forgotten user is marked, and rotate-token can't revive them."""
+    # Arrange - Dana was forgotten (the admin endpoint's first step)
+    db_url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    engine = make_engine(db_url)
+    init_db(engine)
+    with session_scope(engine) as session:
+        dana = create_user(session, "Dana").user.id
+        end_access(session, dana)
+
+    # Act
+    cli.main(["user", "list"])
+    listed = capsys.readouterr().out
+    exit_code = cli.main(["user", "rotate-token", "--id", dana])
+
+    # Assert
+    with check:
+        assert listed.rstrip().endswith("Dana  (forgotten: no access)")
+    with check:
+        assert (exit_code, "was forgotten" in capsys.readouterr().err) == (1, True)
+
+
+def test_cli_user_list_reads_a_database_from_before_migration_0003(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`user list` never migrates: on a database without user.forgotten_at it must still
+    list everyone (that column is read only if it exists)."""
+    # Arrange - a database at migration 0002 with one user
+    db_url = f"sqlite:///{(tmp_path / 'at-0002.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    with make_engine(db_url).begin() as connection:
+        command.upgrade(alembic_config(connection), "0002")
+        connection.exec_driver_sql(
+            "INSERT INTO user (id, display_name, token_hash, is_local, created_at) "
+            "VALUES ('usr_dana00', 'Dana', 'hash', 0, '2026-12-01 18:00:00')"
+        )
+
+    # Act
+    exit_code = cli.main(["user", "list"])
+
+    # Assert
+    assert (exit_code, capsys.readouterr().out.strip()) == (0, "usr_dana00  Dana")
 
 
 def test_cli_http_refuses_a_short_admin_key(

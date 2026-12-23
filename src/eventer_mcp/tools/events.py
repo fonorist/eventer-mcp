@@ -296,9 +296,13 @@ def register(mcp: MCPServer) -> None:
     def leave_event(event_id: EventId) -> schemas.DoneResult:
         """Leave an event you're a guest in. This is FINAL: you can't rejoin it later.
 
-        Your claimed items become open again. If you were in a drawn Secret Santa round,
-        everyone else gets a new person. Your expenses, shares and payments stay in the
-        books. The host can't leave. Always confirm with the user before calling.
+        Before calling: run settle_up and tell the user what they owe or are owed - after
+        leaving they can't see the event's money any more (it stays in the books for the
+        others). Then confirm with the user: it can't be undone.
+
+        Your claims on items not yet done become open again (done items keep who brought
+        them). If you were in a drawn Secret Santa round, everyone else gets a new person.
+        The host can't leave.
         """
 
         def action(session: Session, actor_id: str) -> schemas.DoneResult:
